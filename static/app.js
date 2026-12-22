@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const paths = {
+  sites: "M2 21V8l10-5 10 5v13H2zM6 21V11h12v10M6 15h12M6 19h12",
   reports: "M3 3v18h18M8 17v-5m5 5V5m5 12V9",
   users:
     "M16 20v-2a4 4 0 00-4-4H7a4 4 0 00-4 4v2M13 7a4 4 0 11-8 0 4 4 0 018 0M17 6h6m-3-3v6",
@@ -48,6 +49,7 @@ const pages = {
   stock: "Ürünler",
   orders: "Siparişler",
   moves: "Hareketler",
+  sites: "Depolar",
   reports: "Raporlar",
 };
 const status = (p) =>
@@ -67,7 +69,7 @@ let data,
   query = "",
   action,
   toastTimer;
-$("warehouse").innerHTML = icon("store");
+
 const roles = {
   admin: "Yönetici",
   warehouse: "Depo görevlisi",
@@ -87,6 +89,9 @@ const rights = {
   users: "users",
   invite: "users",
   edit: "users",
+  newSite: "manage_sites",
+  renameSite: "manage_sites",
+  transfer: "transfer",
 };
 function lock(setup = false, message = "") {
   version++;
@@ -105,6 +110,7 @@ function lock(setup = false, message = "") {
     "fields",
     "actions",
     "account",
+    "site",
     "nav",
     "toast",
     "error",
@@ -271,14 +277,160 @@ async function api(url, body, method = "POST") {
     );
   return v;
 }
-async function refresh() {
+let refreshId = 0;
+const currentSite = () =>
+  data.warehouses.find((w) => w.id === data.warehouse_id);
+const siteOptions = (sites) =>
+  sites.map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join("");
+$("site").onchange = () => switchSite(Number($("site").value));
+async function switchSite(wid) {
+  if (!data || $("site").disabled) return;
+  $("site").disabled = true;
+  document.querySelector("main").inert = true;
+  query = filter = "";
+  try {
+    await refresh(wid);
+  } finally {
+    if (data) $("site").value = data.warehouse_id;
+    $("site").disabled = false;
+    document.querySelector("main").inert = false;
+  }
+}
+function sitesPage() {
+  $("subtitle").textContent =
+    "Depo bakiyeleri ve seçili deponun transfer geçmişi";
+  $("actions").innerHTML =
+    btn("newSite", icon("plus") + "Yeni depo") +
+    btn("transfer", icon("moves") + "Transfer yap", "primary");
+  const sites = data.warehouses,
+    wid = data.warehouse_id;
+  $("content").innerHTML = `<div class="siteCards">${sites
+    .map(
+      (w) => `<article class="card pad ${w.id === wid ? "selectedSite" : ""}">
+  <div class="row"><h2>${esc(w.name)}</h2>${btn("renameSite", "Düzenle", "link", w.id)}</div>
+  <div class="balances">${[
+    ["Fiziksel", w.stock],
+    ["Ayrılan", w.reserved],
+    ["Satılabilir", w.available],
+  ]
+    .map(
+      ([k, v]) =>
+        `<div><small>${k}</small><strong>${v.toLocaleString("tr-TR")}</strong></div>`,
+    )
+    .join("")}</div>
+  ${w.id === wid ? badge("ok", "Seçili depo") : btn("chooseSite", "Depoya geç", "", w.id)}</article>`,
+    )
+    .join("")}</div>
+  <section class="card"><div class="row pad"><h2>Transfer geçmişi</h2><small id="transferCount"></small></div>
+  <div class="filter"><input id="findTransfer" type="search" aria-label="Transfer ara" placeholder="Ürün, depo, kullanıcı veya transfer no…"><select id="direction" aria-label="Transfer yönü"><option value="">Tüm yönler</option><option value="in">Gelen</option><option value="out">Giden</option></select></div>
+  <div id="history"></div></section>`;
+  function update() {
+    const term = $("findTransfer").value.trim().toLocaleLowerCase("tr-TR"),
+      direction = $("direction").value;
+    const rows = data.transfers.filter(
+      (t) =>
+        (!direction ||
+          (direction === "in" ? t.destination : t.source) === wid) &&
+        [
+          transferCode(t.id),
+          t.name,
+          t.sku,
+          t.source_name,
+          t.destination_name,
+          t.username,
+          t.note,
+        ]
+          .join(" ")
+          .toLocaleLowerCase("tr-TR")
+          .includes(term),
+    );
+    $("transferCount").textContent = rows.length + " kayıt";
+    $("history").innerHTML = table(
+      ["Transfer", "Ürün", "Güzergâh", "Adet", "İşlemi yapan", "Açıklama"],
+      rows.map((t) => [
+        `<b>${transferCode(t.id)}</b><small>${new Date(t.created).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", dateStyle: "short", timeStyle: "short" })}</small>`,
+        sku(t),
+        esc(t.source_name) + " → " + esc(t.destination_name),
+        badge(
+          t.destination === wid ? "ok" : "low",
+          (t.destination === wid ? "+" : "−") + t.quantity,
+        ),
+        esc(t.username),
+        esc(t.note),
+      ]),
+    );
+  }
+  $("findTransfer").oninput = update;
+  $("direction").onchange = update;
+  update();
+}
+const transferCode = (id) => "TR-" + String(id).padStart(4, "0");
+function editSite(id) {
+  const site = data.warehouses.find((w) => w.id === id);
+  show(
+    site ? "Depoyu düzenle" : "Yeni depo",
+    `<label>Depo adı<input name="name" required minlength="2" maxlength="36" value="${esc(site?.name || "")}" placeholder="Ankara şubesi"></label>`,
+    "Kaydet",
+    async (f) => {
+      await api(
+        site ? "warehouses/" + id : "warehouses",
+        f,
+        site ? "PUT" : "POST",
+      );
+      return site ? "Depo güncellendi." : "Depo oluşturuldu.";
+    },
+  );
+}
+function transfer() {
+  const targets = data.warehouses.filter((w) => w.id !== data.warehouse_id);
+  if (!targets.length)
+    return show(
+      "Hedef depo yok",
+      "<p>Transfer için önce bir yönetici ikinci depoyu oluşturmalı.</p>",
+      "",
+    );
+  if (!data.products.some((p) => p.available > 0))
+    return show(
+      "Stok yok",
+      "<p>Seçili depoda taşınabilecek serbest stok yok.</p>",
+      "",
+    );
+  const reference = crypto.randomUUID(),
+    source = data.warehouse_id;
+  show(
+    "Depolar arası transfer",
+    `<p>Çıkış deposu <b>${esc(currentSite().name)}</b></p>
+  <label>Hedef depo<select required name="destination">${siteOptions(targets)}</select></label>
+  <label>Ürün ve satılabilir stok<select required name="product_id">${options(null, true)}</select></label>` +
+      field("Adet", "quantity", "number", 'min="1" max="1000000" value="1"') +
+      field("Açıklama", "note", "text", 'value="Depolar arası transfer"') +
+      '<p class="sub">Onayladığınızda stok hedef depoya geçer. Siparişlere ayrılan adetler taşınamaz.</p>',
+    "Transferi onayla",
+    async (f) => {
+      const result = await api("transfers", {
+        reference,
+        source,
+        destination: Number(f.destination),
+        product_id: Number(f.product_id),
+        quantity: Number(f.quantity),
+        note: f.note,
+      });
+      return transferCode(result.id) + " tamamlandı.";
+    },
+  );
+}
+
+async function refresh(wid = data?.warehouse_id ?? 1) {
+  const seq = ++refreshId;
   try {
     if (!user) return;
     const epoch = version;
-    const next = await api("overview");
+    const next = await api("overview?warehouse_id=" + wid);
     const people = can("users") ? await api("users") : [];
-    if (epoch !== version || !user) return;
+    if (seq !== refreshId || epoch !== version || !user) return;
     data = next;
+    $("site").innerHTML = siteOptions(data.warehouses);
+    $("site").value = data.warehouse_id;
     users = people;
     $("error").textContent = "";
     render();
@@ -299,6 +451,7 @@ function render() {
     .map(([k, v]) => btn(k, icon(k) + v, k === page ? "active" : ""))
     .join("");
   $("title").textContent = pages[page];
+  if (page === "sites") return sitesPage();
   if (page === "reports") return reportsPage();
   if (page === "users" && can("users")) {
     $("subtitle").textContent = "Hesapları, rolleri ve erişimi yönetin.";
@@ -459,6 +612,7 @@ function reportsPage() {
     const ticket = ++attempt;
     const active = () => ticket === attempt && form.isConnected;
     const query = new URLSearchParams(new FormData(form));
+    query.set("warehouse_id", data.warehouse_id);
     actions.replaceChildren();
     preview.textContent = "Rapor hazırlanıyor…";
     try {
@@ -536,6 +690,8 @@ function reportsPage() {
             link.href = URL.createObjectURL(blob);
             link.download =
               "StockFlow_" +
+              data.warehouse_id +
+              "_" +
               query.get("start") +
               "_" +
               query.get("end") +
@@ -644,7 +800,7 @@ function show(title, html, submit, handler) {
 }
 function product() {
   show(
-    "Yeni ürün",
+    "Yeni ürün · " + currentSite().name,
     field("Ürün adı", "name") +
       `<div class="row"><label>Ürün kodu<input required name="sku" pattern="[a-zA-Z0-9_\\-]{2,24}" maxlength="24" placeholder="AKS-101"></label>${field("Kategori", "category")}</div>` +
       field(
@@ -657,6 +813,7 @@ function product() {
     "Ürünü kaydet",
     async (f) => {
       await api("products", {
+        warehouse_id: data.warehouse_id,
         ...f,
         price: Math.round(Number(f.price) * 100),
         stock: Number(f.stock),
@@ -669,7 +826,7 @@ function product() {
 function receive(id) {
   if (!data.products.length) return product();
   show(
-    "Stok girişi",
+    "Stok girişi · " + currentSite().name,
     `<label>Ürün<select name="pid">${options(id)}</select></label>` +
       field(
         "Gelen miktar",
@@ -681,6 +838,7 @@ function receive(id) {
     "Stoğa ekle",
     async (f) => {
       await api("products/" + f.pid + "/receipts", {
+        warehouse_id: data.warehouse_id,
         quantity: Number(f.quantity),
         note: f.note,
       });
@@ -732,7 +890,7 @@ function order() {
   }
   const reference = crypto.randomUUID();
   show(
-    "Yeni sipariş",
+    "Yeni sipariş · " + currentSite().name,
     field("Müşteri", "customer") +
       '<h3>Ürün ve adet</h3><div id="lines"></div>' +
       btn("addline", "+ Satır ekle", "link") +
@@ -741,7 +899,12 @@ function order() {
     async (f) => {
       const lines = lineData();
       if (!lines.length) throw new Error("En az bir ürün seçin.");
-      const r = await api("orders", { customer: f.customer, reference, lines });
+      const r = await api("orders", {
+        warehouse_id: data.warehouse_id,
+        customer: f.customer,
+        reference,
+        lines,
+      });
       return num(r.id) + " oluşturuldu.";
     },
   );
@@ -792,6 +955,13 @@ document.addEventListener("click", (e) => {
   if (!user || (rights[act] && !can(rights[act]))) return;
   if (Object.hasOwn(pages, act)) return go(act);
   switch (act) {
+    case "chooseSite":
+      return switchSite(Number(id));
+    case "newSite":
+    case "renameSite":
+      return editSite(Number(id));
+    case "transfer":
+      return transfer();
     case "logout":
       api("auth/logout", {})
         .then(() => lock())
