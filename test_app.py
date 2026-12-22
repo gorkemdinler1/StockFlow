@@ -245,3 +245,52 @@ class StockFlowTests(unittest.TestCase):
         self.assertEqual(
             self.client.post("/api/auth/login", json=self.login).status_code, 429
         )
+
+    def test_period_and_export(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        oid = self.order(2).json()["id"]
+        self.client.put(f"/api/orders/{oid}/shipped")
+        with app.transaction(True) as db:
+            db.execute(
+                "UPDATE orders SET created='2026-01-31T23:59:59+03:00',customer='=1+1'"
+            )
+            db.execute("UPDATE movements SET created='2026-02-01T00:00:00+03:00'")
+        url = "/api/reports?start=2026-01-31&end=2026-01-31"
+        result = self.client.get(url).json()
+        overview, orders, moves, stock = result["groups"]
+        self.assertEqual(overview["rows"][1], ["Sevk edildi", 1, 5198])
+        self.assertEqual(len(orders["rows"]), 1)
+        self.assertFalse(moves["rows"])
+        self.assertEqual(stock["rows"][0][2], 3)
+        url += "&revision=" + result["revision"]
+        x = self.client.get(url + "&format=xlsx")
+        book = load_workbook(BytesIO(x.content))
+        self.assertEqual(len(book.worksheets), 4)
+        ws = book["Siparişler"]
+        self.assertEqual(ws["F4"].value, 51.98)
+        self.assertEqual(ws["C4"].value, "=1+1")
+        self.assertEqual(ws["C4"].data_type, "s")
+        pdf = self.client.get(url + "&format=pdf")
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+        self.order(1)
+        self.assertEqual(self.client.get(url + "&format=pdf").status_code, 409)
+
+    def test_report_access(self):
+        url = "/api/reports?start=2026-01-01&end=2026-01-31"
+        self.assertEqual(
+            self.client.get("/api/reports?start=2026-02-01&end=2026-01-01").status_code,
+            422,
+        )
+        for role in ("viewer", "sales", "warehouse"):
+            with app.transaction(True) as db:
+                db.execute("UPDATE users SET role=?", (role,))
+            self.assertEqual(self.client.get(url).status_code, 200)
+            for ext in ("xlsx", "pdf"):
+                self.assertEqual(
+                    self.client.get(url + "&format=" + ext).status_code, 403
+                )
+        self.client.cookies.clear()
+        self.assertEqual(self.client.get(url).status_code, 401)

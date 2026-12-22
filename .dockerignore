@@ -6,3 +6,4 @@
 !static/
 !static/**
 !accounts.py
+!reports.py

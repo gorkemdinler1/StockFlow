@@ -41,6 +41,21 @@ with sync_playwright() as pl:
         page.wait_for_selector("#modal", state="hidden")
         page.locator("#toast").wait_for(state="visible")
 
+    click("reports")
+    page.wait_for_selector("#reportBody")
+    assert page.evaluate("document.body.scrollWidth") == 390
+    assert page.locator("#reportBody tbody tr").count() == 43
+    for name, ext, magic in [
+        ("Excel indir", "xlsx", b"PK"),
+        ("PDF indir", "pdf", b"%PDF"),
+    ]:
+        with page.expect_download() as download:
+            page.get_by_text(name, exact=True).click()
+        assert download.value.suggested_filename.endswith("." + ext)
+        assert download.value.path().read_bytes().startswith(magic)
+    page.locator(".reportTabs button").last.click()
+    assert page.locator("#reportBody tbody tr").count() == 12
+    print("PASS reports, Excel and PDF downloads")
     click("users")
     click("invite")
     fill("username", "reader")
@@ -65,6 +80,9 @@ with sync_playwright() as pl:
     assert not page.locator("#submit").is_visible()
     assert page.locator('[data-act="cancel"]').count() == 0
     click("close")
+    click("reports")
+    page.wait_for_selector("#reportBody")
+    assert page.locator("#actions button").count() == 0
     click("logout")
     page.wait_for_selector("#loginButton")
     page.fill("#loginName", "manager")

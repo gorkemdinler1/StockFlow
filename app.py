@@ -3,17 +3,18 @@
 import os
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 import accounts
+import reports
 
 ROOT = Path(__file__).resolve().parent
 DATABASE = Path(os.getenv("STOCKFLOW_DB", ROOT / "data" / "stock.db"))
@@ -252,3 +253,37 @@ def overview(
                     JOIN products p ON p.id=m.product_id ORDER BY m.created DESC,m.id DESC""",
             ),
         }
+
+
+@app.get("/api/reports")
+def report(
+    request: Request,
+    start: date,
+    end: date,
+    format: Literal["json", "xlsx", "pdf"] = "json",
+    revision: str | None = None,
+):
+    with transaction() as db:
+        accounts.identity(db, request, None if format == "json" else "export")
+        if start > end:
+            raise HTTPException(422, "Başlangıç tarihi bitişten sonra olamaz.")
+        data = reports.snapshot(db, start, end)
+    if format == "json":
+        return data
+    if revision is not None and revision != data["revision"]:
+        raise HTTPException(409, "Veriler değişti. Raporu yenileyin.")
+    content, mime = (
+        (
+            reports.excel(data),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        if format == "xlsx"
+        else (reports.pdf(data), "application/pdf")
+    )
+    return Response(
+        content,
+        media_type=mime,
+        headers={
+            "Content-Disposition": f'attachment; filename="StockFlow_{start}_{end}.{format}"'
+        },
+    )

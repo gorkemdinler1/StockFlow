@@ -32,6 +32,19 @@ Open **Kullanıcılar** as an administrator to add accounts, assign roles, reset
 
 Use **Parolam** to change your own password. Changes to a user's role, status or password revoke that user's sessions. Keep access to an administrator account. The setup command cannot recover a lost password once accounts exist.
 
+## Reports and exports
+
+Open **Raporlar** and choose a date range. The default covers the last 30 calendar days, including today. All signed-in roles can view the report. Administrators can download all four sections with **Excel indir** or **PDF indir**.
+
+![StockFlow report preview with order totals and inventory alerts](reports.png)
+
+* **Sipariş özeti** groups orders by current status. Amounts use the original order-line prices. Shipped value does not measure payments received.
+* **Siparişler** includes orders created in the selected period. Both boundary dates are included in Türkiye time.
+* **Stok hareketleri** uses the movement date, so an order created in January and dispatched in February contributes to January orders and February stock deductions.
+* **Güncel stok** always shows current physical, reserved and available units plus reorder alerts. It is independent of the date filter.
+
+Excel has four filterable worksheets with numeric TL amounts and date cells. The landscape PDF repeats column headers across pages. The preview sends a revision identifier on download. If the underlying report changes, the API returns HTTP 409 and prompts the user to refresh. Files are generated in memory.
+
 ## A two-minute walkthrough as administrator
 
 1. In **Stok uyarıları**, select **+ Ekle** beside **Nova lambader**. Receive 10 units. Its reorder threshold is 8, so the alert disappears.
@@ -88,6 +101,7 @@ Passwords use Argon2id. The server stores session token digests and issues an ei
 | POST | /api/auth/password | Change your password and revoke all your sessions |
 | GET, POST | /api/users | List accounts or create an account as administrator |
 | PUT | /api/users/{uid} | Update another account as administrator |
+| GET | /api/reports?start=2026-01-01&end=2026-01-31 | JSON preview in kuruş. Append `&format=xlsx` or `&format=pdf` as admin and optionally `&revision=…` from the preview |
 | GET | /api/overview | Read inventory, orders, lines and movements in one consistent snapshot |
 | POST | /api/products | Add a product and optional opening quantity (use zero for none) |
 | POST | /api/products/{id}/receipts | Record a delivery with a note |
@@ -97,6 +111,6 @@ Passwords use Argon2id. The server stores session token digests and issues an ei
 
 ## Verification and scope
 
-Run `python -m unittest -v` for isolated API tests covering authorization, session lifecycle and inventory rules. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through setup, administrator and viewer access, product creation, receipt, shipment, cancellation and movement history at mobile width.
+Run `python -m unittest -v` for isolated API tests covering date boundaries, export permissions, workbook contents, session lifecycle and inventory rules. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through setup, administrator and viewer access, both file downloads, product creation, receipt, shipment, cancellation and movement history at mobile width.
 
 StockFlow is a single-warehouse local demo. Keep it on loopback and use fictional data. A shared deployment would need HTTPS, a recovery process, backups and paginated queries for the growing order and movement history.
