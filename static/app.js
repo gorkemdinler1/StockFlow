@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const paths = {
+  customers: "M4 3h16v18l-4-2-4 2-4-2-4 2zM8 8h8M8 12h8M8 16h4",
   scanner: "M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5M7 8v8m3-8v8m4-8v8m3-8v8",
   procurement:
     "M3 4h3l3 12h10l3-9H7M11 20a1 1 0 11-2 0 1 1 0 012 0m9 0a1 1 0 11-2 0 1 1 0 012 0",
@@ -53,6 +54,7 @@ const pages = {
   stock: "Ürünler",
   scanner: "Kod okut",
   orders: "Siparişler",
+  customers: "Müşteriler",
   moves: "Hareketler",
   sites: "Depolar",
   procurement: "Satın alma",
@@ -89,6 +91,9 @@ let user = null,
   version = 0;
 const can = (key) => user?.permissions.includes(key);
 const rights = {
+  customers: "billing",
+  statement: "billing",
+  invoice: "billing",
   procurement: "finance",
   profit: "finance",
   product: "product",
@@ -110,6 +115,7 @@ function lock(setup = false, message = "") {
   user = null;
   data = null;
   profitDates = null;
+  accountId = null;
   $("actions").onclick = null;
   users = [];
   page = "home";
@@ -452,6 +458,7 @@ async function refresh(wid = data?.warehouse_id ?? 1) {
   }
 }
 function go(next, f = "") {
+  accountId = null;
   page = next;
   filter = f;
   query = "";
@@ -468,6 +475,7 @@ function render() {
   if (page === "procurement" && can("finance")) return buyingPage();
   if (page === "profit" && can("finance")) return profitPage();
   if (page === "scanner") return scanPage();
+  if (page === "customers" && can("billing")) return accountPage();
   if (page === "sites") return sitesPage();
   if (page === "reports") return reportsPage();
   if (page === "users" && can("users")) {
@@ -911,7 +919,8 @@ function order() {
   const reference = crypto.randomUUID();
   show(
     "Yeni sipariş · " + currentSite().name,
-    field("Müşteri", "customer") +
+    `<label>Müşteri kartı<select id="buyerId" name="customer_id"><option value="">Adı elle gir</option>${accountChoices()}</select></label>` +
+      field("Müşteri", "customer") +
       '<h3>Ürün ve adet</h3><div id="lines"></div>' +
       btn("addline", "+ Satır ekle", "link") +
       '<div class="row total">Sipariş tutarı<b id="total"></b></div><p class="sub">Kaydettiğinizde ürünler ayrılır. Fiziksel stok sevkiyatta düşer.</p>',
@@ -922,12 +931,19 @@ function order() {
       const r = await api("orders", {
         warehouse_id: data.warehouse_id,
         customer: f.customer,
+        customer_id: Number(f.customer_id) || null,
         reference,
         lines,
       });
       return num(r.id) + " oluşturuldu.";
     },
   );
+  $("buyerId").onchange = () => {
+    const c = data.customers.find((c) => c.id === Number($("buyerId").value));
+    const input = $("fields").querySelector('[name="customer"]');
+    input.readOnly = Boolean(c);
+    input.value = c?.name || "";
+  };
   $("lines").oninput = updateTotal;
   addLine();
 }
@@ -944,6 +960,11 @@ function detail(id, mode) {
         o.lines.map((l) => [sku(l), l.quantity, money(l.quantity * l.price)]),
       ) +
       `<div class="row total">Toplam<b>${money(o.total)}</b></div>` +
+      (o.status === "shipped" && can("billing")
+        ? o.invoice_id
+          ? invoiceLink(o.invoice_id)
+          : btn("invoice", "Fatura oluştur", "primary", o.id)
+        : "") +
       (open
         ? cancel
           ? '<p class="danger">Sipariş iptal edilecek ve ayrılan ürünler tekrar satışa açılacak.</p>'
@@ -975,6 +996,11 @@ document.addEventListener("click", (e) => {
   if (!user || (rights[act] && !can(rights[act]))) return;
   if (Object.hasOwn(pages, act)) return go(act);
   switch (act) {
+    case "statement":
+      accountId = Number(id);
+      return accountPage();
+    case "invoice":
+      return invoiceDialog(data.orders.find((o) => o.id === Number(id)));
     case "label": {
       const product = data.products.find((p) => p.id === Number(id));
       go("scanner", product.sku);

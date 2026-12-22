@@ -1013,3 +1013,31 @@ label select {
     gap: 12px;
   }
 }
+.customerCard {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+  overflow-wrap: anywhere;
+}
+.customerCard small {
+  margin-top: 6px;
+}
+.invoiceLink {
+  color: #006c60;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ledgerNote {
+  margin-top: 14px;
+  line-height: 1.6;
+}
+#actions {
+  flex-wrap: wrap;
+}
+#billingView td:nth-child(3) {
+  max-width: 300px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
