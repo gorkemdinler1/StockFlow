@@ -591,3 +591,69 @@ class StockFlowTests(unittest.TestCase):
             self.assertEqual(list(pool.map(receive, range(4))), [200] * 4)
         self.check_stock(9, 0)
         self.assertEqual(len(self.overview()["movements"]), 2)
+
+    def test_scan_and_label_permissions(self):
+        url = f"/api/products/{self.pid}"
+        for role in ("viewer", "sales", "warehouse"):
+            client, _, _ = self.add_role(role)
+            self.assertEqual(client.get("/api/scan?code=lamp-1").json()["id"], self.pid)
+            self.assertEqual(client.get(url + "/label/qr").status_code, 200)
+            self.assertEqual(
+                client.put(url + "/barcode", json={"code": "00123456"}).status_code,
+                200 if role == "warehouse" else 403,
+            )
+        for kind, magic in [
+            ("pdf", b"%PDF"),
+            ("qr", b"\x89PNG"),
+            ("barcode", b"\x89PNG"),
+        ]:
+            r = self.client.get(url + "/label/" + kind)
+            self.assertTrue(r.content.startswith(magic))
+            self.assertIn("LAMP-1", r.headers["content-disposition"])
+        self.client.cookies.clear()
+        self.assertEqual(self.client.get(url + "/label/pdf").status_code, 401)
+        self.assertEqual(self.client.get("/api/scan?code=LAMP-1").status_code, 401)
+
+    def test_barcode_uniqueness_and_replacement(self):
+        second = dict(self.item, sku="TEST-2", barcode="00123456")
+        pid = self.client.post("/api/products", json=second).json()["id"]
+        self.assertEqual(self.client.get("/api/scan?code=00123456").json()["id"], pid)
+        self.assertEqual(self.client.get("/api/scan?code=123456").status_code, 404)
+        for item in [
+            dict(self.item, sku="00123456"),
+            dict(second, sku="TEST-3"),
+            dict(second, sku="TEST-4", barcode="lamp-1"),
+        ]:
+            self.assertEqual(
+                self.client.post("/api/products", json=item).status_code, 409
+            )
+        self.assertEqual(len(self.overview()["products"]), 2)
+        url = f"/api/products/{self.pid}/barcode"
+        self.assertEqual(self.client.put(url, json={"code": "TEST-2"}).status_code, 409)
+        self.assertEqual(
+            self.client.put(url, json={"code": "00123456"}).status_code, 409
+        )
+        self.assertEqual(self.client.put(url, json={"code": "Box-01"}).status_code, 200)
+        self.assertEqual(
+            self.client.get("/api/scan?code=box-01").json()["id"], self.pid
+        )
+        self.assertEqual(self.client.put(url, json={"code": ""}).status_code, 200)
+        self.assertEqual(self.client.get("/api/scan?code=BOX-01").status_code, 404)
+        self.assertEqual(
+            self.client.get("/api/scan?code=LAMP-1").json()["id"], self.pid
+        )
+        self.assertEqual(
+            self.client.get("/api/scan?code=https://example.com").status_code, 422
+        )
+
+    def test_scanning_uses_active_warehouse_and_never_mutates(self):
+        self.client.post("/api/transfers", json=self.transfer_data())
+        self.order(1)
+        before = self.overview()
+        for wid, expected in [(1, 1), (2, 3)]:
+            row = self.client.get(f"/api/scan?warehouse_id={wid}&code=LAMP-1").json()
+            self.assertEqual(row["available"], expected)
+        self.assertEqual(
+            self.client.get("/api/scan?warehouse_id=999&code=LAMP-1").status_code, 404
+        )
+        self.assertEqual(self.overview(), before)

@@ -97,3 +97,8 @@ CREATE TABLE IF NOT EXISTS receipt_costs(
  actor INTEGER REFERENCES users(id), recorded TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_purchase_wh ON purchases(warehouse_id,id);
+
+CREATE TABLE IF NOT EXISTS product_barcodes(
+ product_id INTEGER PRIMARY KEY REFERENCES products(id),
+ code TEXT NOT NULL UNIQUE COLLATE NOCASE
+);

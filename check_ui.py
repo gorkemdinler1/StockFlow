@@ -58,6 +58,74 @@ with sync_playwright() as pl:
     page.locator(".reportTabs button").last.click()
     assert page.locator("#reportBody tbody tr").count() == 12
     print("PASS reports, Excel and PDF downloads")
+    click("scanner")
+    page.select_option("#pickSku", "MOB-208")
+    page.wait_for_selector(".labelPreview")
+    page.wait_for_function(
+        "Array.from(document.querySelectorAll('.labelPreview img')).every(img=>img.naturalWidth>0)"
+    )
+    assert page.evaluate("document.body.scrollWidth") == 390
+    for label, ext, signature in [
+        ("Barkod PNG", "png", b"\x89PNG"),
+        ("QR PNG", "png", b"\x89PNG"),
+        ("Etiket PDF", "pdf", b"%PDF"),
+    ]:
+        with page.expect_download() as download:
+            page.get_by_text(label, exact=True).click()
+        file = download.value
+        assert file.suggested_filename.endswith(ext)
+        assert file.path().read_bytes().startswith(signature)
+        if ext == "png":
+            page.fill("#scanCode", "")
+            with page.expect_response(lambda r: "/api/scan?" in r.url) as lookup:
+                page.set_input_files(
+                    "#scanFile",
+                    {
+                        "name": "label.png",
+                        "mimeType": "image/png",
+                        "buffer": file.path().read_bytes(),
+                    },
+                )
+            assert lookup.value.json()["sku"] == "MOB-208"
+            page.wait_for_selector(".labelPreview")
+    page.click("#aliasEdit")
+    fill("code", "0000012345678")
+    submit()
+    page.locator(".packaging b").get_by_text("0000012345678").wait_for()
+    page.fill("#scanCode", "0000012345678")
+    page.press("#scanCode", "Enter")
+    page.wait_for_selector(".labelPreview")
+    assert "Vera çalışma sandalyesi" in page.inner_text("#scanResult")
+    page.fill("#scanCode", "NO_SUCH_PRODUCT")
+    page.press("#scanCode", "Enter")
+    page.get_by_text("Bu kodla eşleşen ürün yok.").wait_for()
+    # Inject an actual video stream of a rendered label into the isolated browser.
+    page.evaluate("""async () => {
+        const img=new Image();
+        img.src='/api/products/1/label/qr';
+        await img.decode();
+        const canvas=document.createElement('canvas');
+        canvas.width=640;canvas.height=480;
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='white';ctx.fillRect(0,0,640,480);
+        ctx.drawImage(img,140,60);
+        navigator.mediaDevices.getUserMedia=async()=>{
+            window.testTrack=canvas.captureStream(10).getVideoTracks()[0];
+            ctx.drawImage(img,140,60);
+            return new MediaStream([window.testTrack]);
+        };
+    }""")
+    page.click("#startCam")
+    page.locator(".labelPreview").get_by_text("AYD-101").wait_for()
+    assert page.evaluate("window.testTrack.readyState") == "ended"
+    page.evaluate(
+        """()=>{navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException("Denied","NotAllowedError")}}"""
+    )
+    page.click("#startCam")
+    page.get_by_text("Kamera izni verilmedi.", exact=False).wait_for()
+    print(
+        "PASS PNG barcode and QR round trips, PDF, packaging alias, simulated camera and permission denial"
+    )
     click("users")
     click("invite")
     fill("username", "reader")

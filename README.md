@@ -26,11 +26,25 @@ Open **Kullanıcılar** as an administrator to add accounts, assign roles, reset
 | Role | Permitted changes |
 | --- | --- |
 | Yönetici (admin) | All operations and management of other accounts |
-| Depo görevlisi (warehouse) | Add products, receive stock, transfer units and ship orders |
+| Depo görevlisi (warehouse) | Add products, manage barcodes, receive stock, transfer units and ship orders |
 | Satış görevlisi (sales) | Open and cancel orders |
 | İzleyici (viewer) | Read only |
 
 Use **Parolam** to change your own password. Changes to a user's role, status or password revoke that user's sessions. Keep access to an administrator account. The setup command cannot recover a lost password once accounts exist.
+
+## Product labels and scanning
+
+![StockFlow scanner with warehouse balances, a Code 128 barcode and QR code](scanner.png)
+
+1. Select the active warehouse. Open **Kod okut** and choose a product or use **Ürünler → Etiket**. Every existing SKU already works without relabeling the database.
+2. Download the **Code 128** or **QR** PNG, or print **Etiket PDF** at actual size on a 110 × 60 mm label. Both symbols encode the stable SKU. The label contains no prices, quantities or login links.
+3. Click **Kamerayı aç** to grant camera access, choose a PNG, JPEG or WebP image up to 12 MB, or use a keyboard-style scanner in the code field and press Enter. For a quick test, load one of the downloaded PNGs with **Görsel seç**.
+4. Check physical, reserved and available quantities. A lookup never changes stock. Users with receipt permission can explicitly choose **Stok girişi** and confirm the amount.
+5. Administrators and warehouse staff can assign one additional packaging barcode when creating a product or under **Ambalaj barkodu → Düzenle**. Save an empty value to remove the alias. The original label stays valid. Alias values are case-insensitive and unique across SKUs and aliases. Keep leading zeros. Use 2–48 ASCII letters, digits, hyphens or underscores.
+
+The camera needs a supported browser and a secure context such as localhost. Docker binds to the host loopback interface. The demo does not expose a phone-accessible network service. Use a single clear symbol per frame. Frames stay in the browser and only the decoded text and warehouse ID go to the lookup endpoint. Scanning stops after a read, on navigation or when the page is hidden. The reader supports QR, Code 128, Code 39, EAN-8/13, UPC-A and ITF. Scanned URLs are never opened.
+
+The scanner uses the local UMD build of `@zxing/library` 0.23.0 from npm, distributed as [zxing.min.js](static/zxing.min.js) with its [license](static/zxing-LICENSE.txt). Playwright checks both PNG formats, a camera stream simulated with a canvas, camera shutdown and permission denial.
 
 ## Purchasing and gross profit
 
@@ -148,6 +162,9 @@ Passwords use Argon2id. The server stores session token digests and issues an ei
 | PUT | /api/purchases/{oid}/received or /cancelled | Receive all lines or cancel |
 | PUT | /api/receipt-costs/{mid} | Assign unit_cost in kuruş to an unpriced direct stock receipt |
 | GET | /api/profit?warehouse_id=1&start=2026-01-01&end=2026-01-31 | Product and warehouse totals in kuruş, margin in percent |
+| GET | /api/scan?code=MOB-208&warehouse_id=1 | Resolve a SKU or packaging code in the selected warehouse |
+| GET | /api/products/{pid}/label/{kind} | Download a barcode or QR PNG, or a PDF using barcode, qr or pdf |
+| PUT | /api/products/{pid}/barcode | Set or clear the additional code using the code field |
 | GET | /api/overview | Read inventory, orders, lines and movements in one consistent snapshot |
 | POST | /api/products | Add a product and optional opening quantity (use zero for none) |
 | POST | /api/products/{id}/receipts | Record a delivery with a note |

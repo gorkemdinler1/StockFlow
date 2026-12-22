@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 import accounts
+import labels
 import procurement
 import reports
 
@@ -82,9 +83,10 @@ async def lifespan(_):
     yield
 
 
-app = FastAPI(title="StockFlow", version="2.1.0", lifespan=lifespan)
+app = FastAPI(title="StockFlow", version="2.2.0", lifespan=lifespan)
 accounts.install(app, transaction)
 procurement.install(app, transaction, now)
+labels.install(app, transaction)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -111,6 +113,7 @@ class LocalInput(Input):
 
 
 class Product(LocalInput):
+    barcode: str = Field(default="", max_length=48)
     sku: Annotated[
         str,
         StringConstraints(
@@ -173,6 +176,10 @@ def movement(db, product_id, delta, note, date, wid, order_id=None, transfer_id=
 
 def add_product(db, item, date):
     site(db, item.warehouse_id)
+    if db.execute(
+        "SELECT 1 FROM product_barcodes WHERE code=?", (item.sku,)
+    ).fetchone():
+        raise HTTPException(409, "Ürün kodu bir ambalaj barkoduna ait.")
     try:
         pid = db.execute(
             "INSERT INTO products(sku,name,category,price,minimum) VALUES(?,?,?,?,?)",
@@ -180,6 +187,8 @@ def add_product(db, item, date):
         ).lastrowid
     except sqlite3.IntegrityError as exc:
         raise HTTPException(409, "Bu ürün kodu zaten kayıtlı.") from exc
+    if item.barcode:
+        labels.assign(db, pid, item.barcode)
     if item.stock:
         movement(db, pid, item.stock, "Açılış stoğu", date, item.warehouse_id)
     return pid
@@ -312,7 +321,7 @@ def overview(
             "transfers": history(db, warehouse_id),
             "products": rows(
                 db,
-                "SELECT * FROM inventory WHERE warehouse_id=? ORDER BY id",
+                "SELECT i.*,b.code AS barcode FROM inventory i LEFT JOIN product_barcodes b ON b.product_id=i.id WHERE i.warehouse_id=? ORDER BY i.id",
                 (warehouse_id,),
             ),
             "orders": orders,
