@@ -1,5 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const paths = {
+  users:
+    "M16 20v-2a4 4 0 00-4-4H7a4 4 0 00-4 4v2M13 7a4 4 0 11-8 0 4 4 0 018 0M17 6h6m-3-3v6",
   home: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   stock: "M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7 4.8l9 5",
   orders: "M5 5h14l2 16H3zM9 8V5a3 3 0 016 0v3",
@@ -41,6 +43,7 @@ const label = {
 };
 const pages = {
   home: "Genel bakış",
+  users: "Kullanıcılar",
   stock: "Ürünler",
   orders: "Siparişler",
   moves: "Hareketler",
@@ -50,7 +53,9 @@ const status = (p) =>
 const badge = (k, v) => `<span class="pill ${k}">${v}</span>`;
 const sku = (p) => `<b>${esc(p.name)}</b><small>${esc(p.sku)}</small>`;
 const btn = (act, text, cls = "", id = "") =>
-  `<button type="button" class="${cls}" data-act="${act}" data-id="${id}">${text}</button>`;
+  rights[act] && !can(rights[act])
+    ? ""
+    : `<button type="button" class="${cls}" data-act="${act}" data-id="${id}">${text}</button>`;
 const num = (id) => "SF-" + String(id).padStart(4, "0");
 const table = (heads, rows) =>
   `<div class="scroll"><table><thead><tr>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${heads.length}" class="none">Kayıt bulunamadı.</td></tr>`}</tbody></table></div>`;
@@ -61,18 +66,201 @@ let data,
   action,
   toastTimer;
 $("warehouse").innerHTML = icon("store");
+const roles = {
+  admin: "Yönetici",
+  warehouse: "Depo görevlisi",
+  sales: "Satış görevlisi",
+  viewer: "İzleyici",
+};
+let user = null,
+  users = [],
+  expireTimer,
+  version = 0;
+const can = (key) => user?.permissions.includes(key);
+const rights = {
+  product: "product",
+  receive: "receive",
+  order: "order",
+  cancel: "cancelled",
+  users: "users",
+  invite: "users",
+  edit: "users",
+};
+function lock(setup = false, message = "") {
+  version++;
+  clearTimeout(expireTimer);
+  clearTimeout(toastTimer);
+  user = null;
+  data = null;
+  users = [];
+  page = "home";
+  filter = query = "";
+  action = null;
+  $("modal").close();
+  $("loginForm").reset();
+  for (const id of [
+    "content",
+    "fields",
+    "actions",
+    "account",
+    "nav",
+    "toast",
+    "error",
+    "subtitle",
+    "msg",
+  ])
+    $(id).replaceChildren();
+  document.body.classList.add("locked");
+  $("loginTitle").textContent = setup ? "İlk yöneticiyi oluştur" : "Oturum aç";
+  $("hint").textContent = setup
+    ? "3–32 karakterlik bir kullanıcı adı ve en az 12 karakterlik bir parola seçin."
+    : "Stok ve siparişlerinizi yönetmek için giriş yapın.";
+  $("setupInfo").hidden = !setup;
+  $("setupCode").required = setup;
+  $("loginPass").minLength = setup ? 12 : 1;
+  $("loginPass").autocomplete = setup ? "new-password" : "current-password";
+  $("loginButton").textContent = setup
+    ? "Yönetici hesabını oluştur"
+    : "Giriş yap";
+  $("loginButton").disabled = false;
+  $("loginError").textContent = message;
+}
+async function session() {
+  const epoch = version;
+  try {
+    const result = await api("auth/me");
+    if (epoch !== version) return;
+    if (result.setup) {
+      lock(true);
+      $("command").textContent = result.command;
+      return;
+    }
+    user = result;
+    $("account").innerHTML =
+      `<div><b>${esc(user.username)}</b><small>${roles[user.role]}</small></div>${btn("password", "Parolam")}${btn("logout", "Çıkış yap")}`;
+    document.body.classList.remove("locked");
+    clearTimeout(expireTimer);
+    expireTimer = setTimeout(
+      () => lock(false, "Oturum süresi doldu."),
+      Math.max(1000, user.remaining * 1000),
+    );
+    await refresh();
+  } catch (e) {
+    if (version === epoch)
+      lock(false, "Bağlantıyı kontrol edip sayfayı yenileyin.");
+  }
+}
+$("loginbrand").innerHTML = document.querySelector("aside .brand").innerHTML;
+$("loginForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const setup = !$("setupInfo").hidden;
+  const body = {
+    username: $("loginName").value.trim(),
+    password: $("loginPass").value,
+  };
+  if (setup) body.code = $("setupCode").value.trim();
+  $("loginButton").disabled = true;
+  try {
+    await api(setup ? "auth/setup" : "auth/login", body);
+    $("loginForm").reset();
+    await session();
+  } catch (err) {
+    $("loginError").textContent = err.message;
+    $("loginPass").value = "";
+  } finally {
+    $("loginButton").disabled = false;
+  }
+};
+function userList() {
+  $("content").innerHTML =
+    '<div class="card">' +
+    table(
+      ["Kullanıcı", "Rol", "Durum", "İşlem"],
+      users.map((u) => [
+        esc(u.username),
+        roles[u.role],
+        badge(u.active ? "ok" : "cancelled", u.active ? "Aktif" : "Pasif"),
+        u.id === user.id ? "Siz" : btn("edit", "Düzenle", "link", u.id),
+      ]),
+    ) +
+    "</div>";
+}
+const passwordInput = (key, title, optional = false) =>
+  `<label>${title}<input type="password" name="${key}" autocomplete="${key === "current" ? "current" : "new"}-password" minlength="12" maxlength="128" ${optional ? "" : "required"}></label>`;
+function editUser(id) {
+  const current = users.find((u) => u.id === id);
+  const names = current
+    ? `<b>${esc(current.username)}</b>`
+    : '<label>Kullanıcı adı<input name="username" autocomplete="off" required pattern="[A-Za-z0-9._\\-]{3,32}" placeholder="Örn. deniz.kaya"></label>';
+  const selector = `<label>Rol<select name="role">${Object.entries(roles)
+    .map(
+      ([k, v]) =>
+        `<option value="${k}" ${(current?.role || "viewer") === k ? "selected" : ""}>${v}</option>`,
+    )
+    .join("")}</select></label>`;
+  const enabled = current
+    ? `<label>Hesap durumu<select name="active"><option value="yes">Aktif</option><option value="no" ${!current.active ? "selected" : ""}>Pasif</option></select></label>`
+    : "";
+  show(
+    current ? "Kullanıcıyı düzenle" : "Yeni kullanıcı",
+    names +
+      selector +
+      enabled +
+      passwordInput(
+        "password",
+        current ? "Yeni parola (isteğe bağlı)" : "İlk parola",
+        !!current,
+      ) +
+      "<small>Parola en az 12 karakter olmalı. " +
+      (current
+        ? "Kaydedildiğinde açık oturumlar kapatılır."
+        : "Kullanıcı, girişten sonra parolasını değiştirebilir.") +
+      "</small>",
+    "Kaydet",
+    async (f) => {
+      if (current) {
+        f.active = f.active === "yes";
+        if (!f.password) delete f.password;
+      }
+      await api(current ? "users/" + id : "users", f, current ? "PUT" : "POST");
+      return current ? "Hesap güncellendi." : "Kullanıcı eklendi.";
+    },
+  );
+}
+function changePassword() {
+  show(
+    "Parolamı değiştir",
+    passwordInput("current", "Mevcut parola") +
+      passwordInput("password", "Yeni parola (en az 12 karakter)") +
+      "<small>Diğer oturumlar kapatılacak.</small>",
+    "Değiştir",
+    async (f) => {
+      await api("auth/password", f);
+      await session();
+      return "Parolanız değiştirildi.";
+    },
+  );
+}
+
 async function api(url, body, method = "POST") {
   const r = await fetch(
     "/api/" + url,
     body
       ? {
           method,
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-StockFlow": "1" },
           body: JSON.stringify(body),
         }
       : {},
   );
   const v = await r.json();
+  if (r.status === 401 && url !== "auth/login" && url !== "auth/setup") {
+    lock(
+      false,
+      url === "auth/me" ? "" : "Oturumunuz sonlandı. Tekrar giriş yapın.",
+    );
+    throw new Error("Oturum sonlandı.");
+  }
   if (!r.ok)
     throw new Error(
       typeof v.detail === "string"
@@ -83,7 +271,13 @@ async function api(url, body, method = "POST") {
 }
 async function refresh() {
   try {
-    data = await api("overview");
+    if (!user) return;
+    const epoch = version;
+    const next = await api("overview");
+    const people = can("users") ? await api("users") : [];
+    if (epoch !== version || !user) return;
+    data = next;
+    users = people;
     $("error").textContent = "";
     render();
   } catch {
@@ -103,6 +297,16 @@ function render() {
     .map(([k, v]) => btn(k, icon(k) + v, k === page ? "active" : ""))
     .join("");
   $("title").textContent = pages[page];
+  if (page === "users" && can("users")) {
+    $("subtitle").textContent = "Hesapları, rolleri ve erişimi yönetin.";
+    $("actions").innerHTML = btn(
+      "invite",
+      icon("plus") + "Yeni kullanıcı",
+      "primary",
+    );
+    userList();
+    return;
+  }
   $("subtitle").textContent =
     page === "home"
       ? new Date(data.today + "T12:00:00").toLocaleDateString("tr-TR", {
@@ -110,12 +314,12 @@ function render() {
         })
       : {
           stock: "Fiziksel, ayrılan ve satışa hazır stoklar",
-          orders: "Siparişleri inceleyin, sevk edin veya iptal edin.",
+          orders: "Siparişleri ve sevkiyat durumlarını inceleyin.",
           moves: "Fiziksel stok giriş ve çıkışları",
         }[page];
   $("actions").innerHTML =
     btn("receive", icon("add") + "Stok girişi") +
-    (page === "stock"
+    (page === "stock" && can("product")
       ? btn("product", icon("plus") + "Yeni ürün", "primary")
       : btn("order", icon("plus") + "Yeni sipariş", "primary"));
   if (page === "home") {
@@ -433,10 +637,17 @@ function detail(id, mode) {
       (open
         ? cancel
           ? '<p class="danger">Sipariş iptal edilecek ve ayrılan ürünler tekrar satışa açılacak.</p>'
-          : "<p>Sevkiyatı onayladığınızda fiziksel stok düşer.</p>" +
-            btn("cancel", "Siparişi iptal et", "link danger", id)
+          : (can("shipped")
+              ? "<p>Sevkiyatı onayladığınızda fiziksel stok düşer.</p>"
+              : "") + btn("cancel", "Siparişi iptal et", "link danger", id)
         : ""),
-    open ? (cancel ? "İptali onayla" : "Sevkiyatı onayla") : "",
+    open
+      ? cancel && can("cancelled")
+        ? "İptali onayla"
+        : can("shipped")
+          ? "Sevkiyatı onayla"
+          : ""
+      : "",
     async () => {
       await api(
         "orders/" + id + "/" + (cancel ? "cancelled" : "shipped"),
@@ -451,8 +662,24 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (!b || $("submit").disabled) return;
   const { act, id } = b.dataset;
+  if (!user || (rights[act] && !can(rights[act]))) return;
   if (Object.hasOwn(pages, act)) return go(act);
   switch (act) {
+    case "logout":
+      api("auth/logout", {})
+        .then(() => lock())
+        .catch(() => {
+          $("error").textContent =
+            "Çıkış tamamlanamadı. Bağlantıyı kontrol edin.";
+        });
+      break;
+    case "invite":
+    case "edit":
+      editUser(Number(id));
+      break;
+    case "password":
+      changePassword();
+      break;
     case "alerts":
       go("stock", "alert");
       break;
@@ -485,7 +712,7 @@ document.addEventListener("click", (e) => {
 });
 $("form").onsubmit = async (e) => {
   e.preventDefault();
-  if (!action || $("submit").disabled) return;
+  if (!action || $("submit").disabled || $("submit").hidden) return;
   $("submit").disabled = true;
   try {
     const message = await action(Object.fromEntries(new FormData(e.target)));
@@ -503,6 +730,10 @@ $("form").onsubmit = async (e) => {
   }
 };
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && !$("modal").open) refresh();
+  if (!document.hidden && !$("modal").open && user) session();
 });
-refresh();
+$("modal").addEventListener("close", () => {
+  $("fields").replaceChildren();
+  action = null;
+});
+session();
