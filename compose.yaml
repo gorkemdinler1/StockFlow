@@ -1,13 +1,15 @@
 services:
   stockflow:
     build: .
+    environment:
+      STOCKFLOW_COMPOSE: "1"
     command: ["python", "-c", "import demo, uvicorn; demo.seed(); uvicorn.run(demo.app.app,host='0.0.0.0',port=8000)"]
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - demo-data:/app/data
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/overview', timeout=3)"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 3s
       timeout: 4s
       retries: 12

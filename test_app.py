@@ -1,3 +1,4 @@
+import secrets
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -7,6 +8,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
+import accounts
 import app
 
 
@@ -18,6 +20,13 @@ class StockFlowTests(unittest.TestCase):
         self.addCleanup(setattr, app, "DATABASE", old)
         app.DATABASE = Path(tmp.name) / "test.db"
         self.client = self.enterContext(TestClient(app.app))
+        self.client.headers["X-StockFlow"] = "1"
+        with app.transaction(True) as db:
+            code = accounts.new_code(db)
+        self.login = {"username": "owner", "password": secrets.token_urlsafe(24)}
+        self.setup = {**self.login, "code": code}
+        created = self.client.post("/api/auth/setup", json=self.setup)
+        self.assertEqual(created.status_code, 201, created.text)
         self.item = {
             "sku": "lamp-1",
             "name": "Lamba",
@@ -116,4 +125,123 @@ class StockFlowTests(unittest.TestCase):
         self.assertEqual(self.client.get("/static/app.js").status_code, 200)
         self.assertEqual(
             self.client.get("/api/overview").json()["products"][0]["sku"], "LAMP-1"
+        )
+
+    def add_role(self, role):
+        account = {"username": role, "password": secrets.token_urlsafe(24)}
+        created = self.client.post("/api/users", json={**account, "role": role})
+        self.assertEqual(created.status_code, 201)
+        c = self.enterContext(TestClient(app.app))
+        c.headers["X-StockFlow"] = "1"
+        self.assertEqual(c.post("/api/auth/login", json=account).status_code, 200)
+        return c, created.json()["id"], account
+
+    def test_roles_and_boundaries(self):
+        sales, _, _ = self.add_role("sales")
+        warehouse, _, _ = self.add_role("warehouse")
+        viewer, _, _ = self.add_role("viewer")
+        order = {
+            "customer": "Mira",
+            "reference": str(uuid4()),
+            "lines": [{"product_id": self.pid, "quantity": 2}],
+        }
+        for c in (sales, warehouse, viewer):
+            self.assertEqual(c.get("/api/overview").status_code, 200)
+            self.assertEqual(c.get("/api/users").status_code, 403)
+        for c in (viewer, sales):
+            self.assertEqual(c.post("/api/products", json=self.item).status_code, 403)
+            self.assertEqual(
+                c.post(
+                    f"/api/products/{self.pid}/receipts",
+                    json={"quantity": 2, "note": "new"},
+                ).status_code,
+                403,
+            )
+        for c in (viewer, warehouse):
+            self.assertEqual(c.post("/api/orders", json=order).status_code, 403)
+        oid = sales.post("/api/orders", json=order).json()["id"]
+        path = f"/api/orders/{oid}/"
+        self.assertEqual(sales.put(path + "shipped").status_code, 403)
+        self.assertEqual(warehouse.put(path + "cancelled").status_code, 403)
+        self.assertEqual(viewer.put(path + "shipped").status_code, 403)
+        self.assertEqual(warehouse.put(path + "shipped").status_code, 200)
+        self.check_stock(3, 0)
+        self.assertNotIn("password", self.client.get("/api/users").text)
+
+    def test_role_change_and_disable_revoke_sessions(self):
+        c, uid, account = self.add_role("warehouse")
+        path = f"/api/users/{uid}"
+        edit = {"role": "viewer", "active": True}
+        self.assertEqual(self.client.put(path, json=edit).status_code, 200)
+        self.assertEqual(c.get("/api/overview").status_code, 401)
+        self.assertEqual(c.post("/api/auth/login", json=account).status_code, 200)
+        self.assertEqual(c.post("/api/products", json=self.item).status_code, 403)
+        self.client.put(path, json={**edit, "active": False})
+        self.assertEqual(c.get("/api/overview").status_code, 401)
+        self.assertEqual(c.post("/api/auth/login", json=account).status_code, 401)
+        self.assertEqual(self.client.put("/api/users/1", json=edit).status_code, 409)
+
+    def test_authentication_and_logout(self):
+        self.assertEqual(
+            self.client.post("/api/auth/setup", json=self.setup).status_code, 409
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/logout", headers={"Origin": "https://invalid.example"}
+            ).status_code,
+            403,
+        )
+        cookie = self.client.cookies.get(accounts.COOKIE)
+        self.client.post("/api/auth/logout")
+        self.client.cookies.set(accounts.COOKIE, cookie)
+        self.assertEqual(self.client.get("/api/overview").status_code, 401)
+        self.assertEqual(
+            self.client.post("/api/products", json=self.item).status_code, 401
+        )
+        self.client.cookies.clear()
+        auth = self.client.post("/api/auth/login", json=self.login)
+        self.assertIn("HttpOnly", auth.headers["set-cookie"])
+        self.assertIn("samesite=strict", auth.headers["set-cookie"].lower())
+        with app.transaction(True) as db:
+            db.execute("UPDATE sessions SET expires=0")
+            self.assertTrue(
+                db.execute("SELECT password_hash FROM users")
+                .fetchone()[0]
+                .startswith("$argon2id$")
+            )
+        self.assertEqual(self.client.get("/api/overview").status_code, 401)
+
+    def test_password_rotation(self):
+        v, uid, cred = self.add_role("viewer")
+        other = self.enterContext(TestClient(app.app))
+        other.headers["X-StockFlow"] = "1"
+        other.post("/api/auth/login", json=cred)
+        new = secrets.token_urlsafe(24)
+        self.assertEqual(
+            v.post(
+                "/api/auth/password",
+                json={"current": cred["password"], "password": new},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(other.get("/api/overview").status_code, 401)
+        self.assertEqual(other.post("/api/auth/login", json=cred).status_code, 401)
+        self.assertEqual(v.get("/api/overview").status_code, 200)
+        self.assertEqual(
+            self.client.put(
+                f"/api/users/{uid}",
+                json={"role": "viewer", "active": True, "password": cred["password"]},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(v.get("/api/overview").status_code, 401)
+        self.assertEqual(other.post("/api/auth/login", json=cred).status_code, 200)
+
+    def test_rate_limit(self):
+        with app.transaction(True) as db:
+            db.executemany(
+                "INSERT INTO failures VALUES('testclient',unixepoch())", [()] * 10
+            )
+        self.assertEqual(
+            self.client.post("/api/auth/login", json=self.login).status_code, 429
         )

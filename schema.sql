@@ -32,3 +32,18 @@ WITH physical AS (
 SELECT p.*, coalesce(a.units,0) AS stock, coalesce(b.units,0) AS reserved,
  coalesce(a.units,0)-coalesce(b.units,0) AS available
 FROM products p LEFT JOIN physical a ON a.product_id=p.id LEFT JOIN pending b ON b.product_id=p.id;
+
+CREATE TABLE IF NOT EXISTS users(
+ id INTEGER PRIMARY KEY,
+ username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+ password_hash TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('admin','warehouse','sales','viewer')),
+ active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS sessions(
+ digest TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS setup_code(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS failures(host TEXT NOT NULL, at INTEGER NOT NULL);

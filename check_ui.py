@@ -1,6 +1,16 @@
 """Browser checks for a disposable demo stack. Creates orders and inventory."""
 
+import secrets
+import subprocess
+
 from playwright.sync_api import sync_playwright
+
+code = subprocess.check_output(
+    ["docker", "compose", "exec", "-T", "stockflow", "python", "accounts.py", "--demo"],
+    text=True,
+).strip()
+owner_password = secrets.token_urlsafe(24)
+viewer_password = secrets.token_urlsafe(24)
 
 with sync_playwright() as pl:
     browser = pl.chromium.launch()
@@ -8,6 +18,12 @@ with sync_playwright() as pl:
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto("http://127.0.0.1:8000")
+    page.set_default_timeout(8000)
+    page.wait_for_selector("#setupCode")
+    page.fill("#setupCode", code)
+    page.fill("#loginName", "manager")
+    page.fill("#loginPass", owner_password)
+    page.click("#loginButton")
     page.wait_for_selector(".bar")
     assert page.locator(".bar").count() == 7
     page.set_viewport_size({"width": 390, "height": 844})
@@ -25,6 +41,39 @@ with sync_playwright() as pl:
         page.wait_for_selector("#modal", state="hidden")
         page.locator("#toast").wait_for(state="visible")
 
+    click("users")
+    click("invite")
+    fill("username", "reader")
+    fill("password", viewer_password)
+    page.select_option("select[name=role]", "viewer")
+    submit()
+    page.get_by_text("reader", exact=True).wait_for()
+    click("logout")
+    page.wait_for_selector("#loginButton")
+    page.fill("#loginName", "reader")
+    page.fill("#loginPass", viewer_password)
+    page.click("#loginButton")
+    page.wait_for_selector(".bar")
+    assert (
+        page.locator(
+            '[data-act="users"],[data-act="receive"],[data-act="order"]'
+        ).count()
+        == 0
+    )
+    click("orders")
+    click("detail")
+    assert not page.locator("#submit").is_visible()
+    assert page.locator('[data-act="cancel"]').count() == 0
+    click("close")
+    click("logout")
+    page.wait_for_selector("#loginButton")
+    page.fill("#loginName", "manager")
+    page.fill("#loginPass", owner_password)
+    page.click("#loginButton")
+    page.wait_for_selector(".bar")
+    print(
+        "PASS initial setup, admin creation of a viewer, logout and read-only controls"
+    )
     click("stock")
     click("product")
     for k, v in [

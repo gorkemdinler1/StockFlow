@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import uvicorn
 
+os.environ["STOCKFLOW_DEMO"] = "1"
 os.environ["STOCKFLOW_DB"] = str(Path(__file__).resolve().parent / "data" / "demo.db")
 import app
 

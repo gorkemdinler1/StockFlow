@@ -6,17 +6,33 @@ Built with **Python, FastAPI, SQLite and vanilla JavaScript**. The interface is 
 
 ![StockFlow overview with inventory value, open orders, seven days of demand and low-stock warnings](dashboard.png)
 
-## Try it in one command
+## Start the demo
 
-From the repository root, with Docker Compose v2 running:
+From the repository root, with Docker Compose v2 running, start the service and generate a first-run code.
 
 ```sh
 docker compose up --build -d --wait
+docker compose exec stockflow python accounts.py --demo
 ```
 
-Open the [dashboard](http://127.0.0.1:8000/) or [interactive API documentation](http://127.0.0.1:8000/docs). Run `docker compose down` to stop. The demo database stays in a named volume. Records are seeded only when the product catalog is empty.
+Open the [dashboard](http://127.0.0.1:8000/) and enter the code within ten minutes. Choose an administrator username (3–32 ASCII letters, numbers, dots, underscores or hyphens) and a password (12–128 characters). A new code replaces the previous one. After setup, skip the second command and sign in with your account.
 
-### A two-minute walkthrough
+Upgrading an existing demo adds account tables to the same database. Keep the existing volume and complete first-run setup. Run `docker compose down` to stop. The demo database stays in a named volume. Records are seeded only when the product catalog is empty.
+
+## Team access
+
+Open **Kullanıcılar** as an administrator to add accounts, assign roles, reset passwords or disable access. All active users can see the full warehouse, including prices, customer names and movement history. The API checks permissions inside each inventory transaction.
+
+| Role | Permitted changes |
+| --- | --- |
+| Yönetici (admin) | All operations and management of other accounts |
+| Depo görevlisi (warehouse) | Add products, receive stock and ship orders |
+| Satış görevlisi (sales) | Open and cancel orders |
+| İzleyici (viewer) | Read only |
+
+Use **Parolam** to change your own password. Changes to a user's role, status or password revoke that user's sessions. Keep access to an administrator account. The setup command cannot recover a lost password once accounts exist.
+
+## A two-minute walkthrough as administrator
 
 1. In **Stok uyarıları**, select **+ Ekle** beside **Nova lambader**. Receive 10 units. Its reorder threshold is 8, so the alert disappears.
 2. Select **Yeni sipariş**. Enter a customer, select the same lamp, order 3 units and save.
@@ -45,7 +61,9 @@ python -m pip install -r requirements.txt
 python demo.py
 ```
 
-To start with an empty database, stop the demo and run `python -m uvicorn app:app --host 127.0.0.1 --port 8000`. The default app uses `data/stock.db` or the path set by `STOCKFLOW_DB`. The sample shop uses a separate `data/demo.db`.
+Generate the first code with `python accounts.py --demo` in a second terminal with the same virtual environment active.
+
+To start with an empty database, stop the demo and run `python -m uvicorn app:app --host 127.0.0.1 --port 8000`. Generate its first code with `python accounts.py` without the demo flag. The default app uses `data/stock.db` or the path set by `STOCKFLOW_DB`. The sample shop uses a separate `data/demo.db`.
 
 ## How inventory stays consistent
 
@@ -57,8 +75,19 @@ To start with an empty database, stop the demo and run `python -m uvicorn app:ap
 
 ## REST endpoints
 
+See the [API schemas](http://127.0.0.1:8000/docs). Send `X-StockFlow: 1` on every POST and PUT, including login. Keep the session cookie for subsequent requests. Browser writes must come from the same origin. Missing or expired sessions return 401 and forbidden actions return 403.
+
+Passwords use Argon2id. The server stores session token digests and issues an eight-hour HttpOnly, SameSite=Strict cookie with Secure enabled over HTTPS. Failed credential checks share a limit of ten attempts per minute per client IP.
+
 | Method | Path | Purpose |
 | --- | --- | --- |
+| GET | /api/auth/me | Check setup state or retrieve the current account |
+| POST | /api/auth/setup | Create the first administrator with a one-time code |
+| POST | /api/auth/login | Start a session |
+| POST | /api/auth/logout | Revoke this session |
+| POST | /api/auth/password | Change your password and revoke all your sessions |
+| GET, POST | /api/users | List accounts or create an account as administrator |
+| PUT | /api/users/{uid} | Update another account as administrator |
 | GET | /api/overview | Read inventory, orders, lines and movements in one consistent snapshot |
 | POST | /api/products | Add a product and optional opening quantity (use zero for none) |
 | POST | /api/products/{id}/receipts | Record a delivery with a note |
@@ -68,6 +97,6 @@ To start with an empty database, stop the demo and run `python -m uvicorn app:ap
 
 ## Verification and scope
 
-Run `python -m unittest -v` for isolated API tests. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through product creation, receipt, shipment, cancellation and movement history at mobile width.
+Run `python -m unittest -v` for isolated API tests covering authorization, session lifecycle and inventory rules. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through setup, administrator and viewer access, product creation, receipt, shipment, cancellation and movement history at mobile width.
 
-StockFlow is a single-warehouse local demo with no user accounts or access control. Keep it on loopback and use fictional data. A shared deployment would need authentication, backups and paginated queries for the growing order and movement history.
+StockFlow is a single-warehouse local demo. Keep it on loopback and use fictional data. A shared deployment would need HTTPS, a recovery process, backups and paginated queries for the growing order and movement history.

@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+import accounts
 
 ROOT = Path(__file__).resolve().parent
 DATABASE = Path(os.getenv("STOCKFLOW_DB", ROOT / "data" / "stock.db"))
@@ -54,7 +56,8 @@ async def lifespan(_):
     yield
 
 
-app = FastAPI(title="StockFlow", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="StockFlow", version="1.1.0", lifespan=lifespan)
+accounts.install(app, transaction)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -139,14 +142,16 @@ def add_product(db, item, date):
 
 
 @app.post("/api/products", status_code=201)
-def create_product(item: Product):
+def create_product(request: Request, item: Product):
     with transaction(True) as db:
+        accounts.identity(db, request, "product")
         return {"id": add_product(db, item, now())}
 
 
 @app.post("/api/products/{product_id}/receipts", status_code=201)
-def receive(product_id: int, item: Receipt):
+def receive(request: Request, product_id: int, item: Receipt):
     with transaction(True) as db:
+        accounts.identity(db, request, "receive")
         require(db, product_id)
         movement(db, product_id, item.quantity, item.note, now())
         return dict(require(db, product_id))
@@ -185,8 +190,9 @@ def reserve(db, order, date):
 
 
 @app.post("/api/orders")
-def create_order(order: Order):
+def create_order(request: Request, order: Order):
     with transaction(True) as db:
+        accounts.identity(db, request, "order")
         return {"id": reserve(db, order, now())}
 
 
@@ -205,17 +211,23 @@ def transition(db, oid, target, date):
 
 
 @app.put("/api/orders/{order_id}/{target}")
-def close_order(order_id: int, target: Literal["shipped", "cancelled"]):
+def close_order(
+    request: Request, order_id: int, target: Literal["shipped", "cancelled"]
+):
     if not 0 < order_id <= 2**63 - 1:
         raise HTTPException(404, "Sipariş bulunamadı.")
     with transaction(True) as db:
+        accounts.identity(db, request, target)
         transition(db, order_id, target, now())
         return {"id": order_id, "status": target}
 
 
 @app.get("/api/overview")
-def overview():
+def overview(
+    request: Request,
+):
     with transaction() as db:
+        accounts.identity(db, request, None)
         orders = rows(
             db,
             "SELECT id,customer,created,status FROM orders ORDER BY created DESC,id DESC",
