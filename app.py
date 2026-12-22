@@ -46,7 +46,31 @@ def initialize():
     db = sqlite3.connect(DATABASE)
     try:
         db.execute("PRAGMA journal_mode=WAL")
-        db.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+        # Serialize upgrades and keep the legacy rows in the original warehouse.
+        tables, views = (
+            (ROOT / "schema.sql")
+            .read_text(encoding="utf-8")
+            .split("-- Warehouse indexes and views")
+        )
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.executescript("BEGIN IMMEDIATE;\n" + tables)
+        for table in ("orders", "movements"):
+            cols = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+            if "warehouse_id" not in cols:
+                db.execute(
+                    f"ALTER TABLE {table} ADD COLUMN warehouse_id INTEGER NOT NULL DEFAULT 1 REFERENCES warehouses(id)"
+                )
+            if table == "movements" and "transfer_id" not in cols:
+                db.execute(
+                    "ALTER TABLE movements ADD COLUMN transfer_id INTEGER REFERENCES transfers(id)"
+                )
+        # executescript would implicitly commit the migration before replacing the view.
+        for statement in views.split(";"):
+            if statement.strip():
+                db.execute(statement)
+        if db.execute("PRAGMA foreign_key_check").fetchone():
+            raise RuntimeError("Invalid warehouse references")
+        db.commit()
     finally:
         db.close()
 
@@ -57,7 +81,7 @@ async def lifespan(_):
     yield
 
 
-app = FastAPI(title="StockFlow", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="StockFlow", version="2.0.0", lifespan=lifespan)
 accounts.install(app, transaction)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
@@ -77,7 +101,14 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Product(Input):
+SiteId = Annotated[int, Field(gt=0, le=2**31)]
+
+
+class LocalInput(Input):
+    warehouse_id: SiteId = Field(default=1, strict=True)
+
+
+class Product(LocalInput):
     sku: Annotated[
         str,
         StringConstraints(
@@ -93,7 +124,7 @@ class Product(Input):
     stock: int = Field(ge=0, le=1_000_000, strict=True)
 
 
-class Receipt(Input):
+class Receipt(LocalInput):
     quantity: Quantity
     note: Text
 
@@ -103,7 +134,7 @@ class Line(Input):
     quantity: Quantity
 
 
-class Order(Input):
+class Order(LocalInput):
     reference: UUID
     customer: Text
     lines: list[Line] = Field(min_length=1, max_length=50)
@@ -113,23 +144,33 @@ def rows(db, sql, args=()):
     return [dict(row) for row in db.execute(sql, args)]
 
 
-def require(db, product_id):
+def site(db, wid):
+    row = db.execute("SELECT name FROM warehouses WHERE id=?", (wid,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Depo bulunamadı.")
+    return row[0]
+
+
+def require(db, product_id, wid):
     if not 0 < product_id <= 2**63 - 1:
         raise HTTPException(404, "Ürün bulunamadı.")
-    product = db.execute("SELECT * FROM inventory WHERE id=?", (product_id,)).fetchone()
+    product = db.execute(
+        "SELECT * FROM inventory WHERE id=? AND warehouse_id=?", (product_id, wid)
+    ).fetchone()
     if not product:
         raise HTTPException(404, "Ürün bulunamadı.")
     return product
 
 
-def movement(db, product_id, delta, note, date, order_id=None):
+def movement(db, product_id, delta, note, date, wid, order_id=None, transfer_id=None):
     db.execute(
-        "INSERT INTO movements(product_id,delta,note,created,order_id) VALUES(?,?,?,?,?)",
-        (product_id, delta, note, date, order_id),
+        "INSERT INTO movements(product_id,delta,note,created,warehouse_id,order_id,transfer_id) VALUES(?,?,?,?,?,?,?)",
+        (product_id, delta, note, date, wid, order_id, transfer_id),
     )
 
 
 def add_product(db, item, date):
+    site(db, item.warehouse_id)
     try:
         pid = db.execute(
             "INSERT INTO products(sku,name,category,price,minimum) VALUES(?,?,?,?,?)",
@@ -138,7 +179,7 @@ def add_product(db, item, date):
     except sqlite3.IntegrityError as exc:
         raise HTTPException(409, "Bu ürün kodu zaten kayıtlı.") from exc
     if item.stock:
-        movement(db, pid, item.stock, "Açılış stoğu", date)
+        movement(db, pid, item.stock, "Açılış stoğu", date, item.warehouse_id)
     return pid
 
 
@@ -153,12 +194,13 @@ def create_product(request: Request, item: Product):
 def receive(request: Request, product_id: int, item: Receipt):
     with transaction(True) as db:
         accounts.identity(db, request, "receive")
-        require(db, product_id)
-        movement(db, product_id, item.quantity, item.note, now())
-        return dict(require(db, product_id))
+        require(db, product_id, item.warehouse_id)
+        movement(db, product_id, item.quantity, item.note, now(), item.warehouse_id)
+        return dict(require(db, product_id, item.warehouse_id))
 
 
 def reserve(db, order, date):
+    site(db, order.warehouse_id)
     request = {line.product_id: line.quantity for line in order.lines}
     if len(request) != len(order.lines):
         raise HTTPException(422, "Aynı ürünü iki satırda seçemezsiniz.")
@@ -170,15 +212,19 @@ def reserve(db, order, date):
                 "SELECT product_id,quantity FROM lines WHERE order_id=?", (old["id"],)
             )
         )
-        if old["customer"] != order.customer or request != previous:
+        if (
+            old["warehouse_id"] != order.warehouse_id
+            or old["customer"] != order.customer
+            or request != previous
+        ):
             raise HTTPException(409, "Sipariş referansı başka bir işlemde kullanıldı.")
         return old["id"]
     oid = db.execute(
-        "INSERT INTO orders(reference,customer,created,status) VALUES(?,?,?,'open')",
-        (reference, order.customer, date),
+        "INSERT INTO orders(reference,customer,created,status,warehouse_id) VALUES(?,?,?,'open',?)",
+        (reference, order.customer, date, order.warehouse_id),
     ).lastrowid
     for pid, qty in request.items():
-        product = require(db, pid)
+        product = require(db, pid, order.warehouse_id)
         if product["available"] < qty:
             raise HTTPException(
                 409,
@@ -198,7 +244,9 @@ def create_order(request: Request, order: Order):
 
 
 def transition(db, oid, target, date):
-    order = db.execute("SELECT status FROM orders WHERE id=?", (oid,)).fetchone()
+    order = db.execute(
+        "SELECT status,warehouse_id FROM orders WHERE id=?", (oid,)
+    ).fetchone()
     if not order:
         raise HTTPException(404, "Sipariş bulunamadı.")
     if order["status"] == target:
@@ -207,7 +255,15 @@ def transition(db, oid, target, date):
         raise HTTPException(409, "Kapanan siparişin durumu değiştirilemez.")
     if target == "shipped":
         for line in db.execute("SELECT * FROM lines WHERE order_id=?", (oid,)):
-            movement(db, line["product_id"], -line["quantity"], "Sevkiyat", date, oid)
+            movement(
+                db,
+                line["product_id"],
+                -line["quantity"],
+                "Sevkiyat",
+                date,
+                order["warehouse_id"],
+                oid,
+            )
     db.execute("UPDATE orders SET status=? WHERE id=?", (target, oid))
 
 
@@ -226,31 +282,43 @@ def close_order(
 @app.get("/api/overview")
 def overview(
     request: Request,
+    warehouse_id: SiteId = 1,
 ):
     with transaction() as db:
         accounts.identity(db, request, None)
+        site(db, warehouse_id)
         orders = rows(
             db,
-            "SELECT id,customer,created,status FROM orders ORDER BY created DESC,id DESC",
+            "SELECT id,customer,created,status,warehouse_id FROM orders WHERE warehouse_id=? ORDER BY created DESC,id DESC",
+            (warehouse_id,),
         )
         by_id = {o["id"]: o for o in orders}
         for order in orders:
             order.update(lines=[], total=0)
         for line in rows(
             db,
-            "SELECT l.*,p.name,p.sku FROM lines l JOIN products p ON p.id=l.product_id",
+            "SELECT l.*,p.name,p.sku FROM lines l JOIN products p ON p.id=l.product_id JOIN orders o ON o.id=l.order_id WHERE o.warehouse_id=?",
+            (warehouse_id,),
         ):
             order = by_id[line["order_id"]]
             order["lines"].append(line)
             order["total"] += line["quantity"] * line["price"]
         return {
             "today": now()[:10],
-            "products": rows(db, "SELECT * FROM inventory ORDER BY id"),
+            "warehouse_id": warehouse_id,
+            "warehouses": locations(db),
+            "transfers": history(db, warehouse_id),
+            "products": rows(
+                db,
+                "SELECT * FROM inventory WHERE warehouse_id=? ORDER BY id",
+                (warehouse_id,),
+            ),
             "orders": orders,
             "movements": rows(
                 db,
                 """SELECT m.*,p.name,p.sku FROM movements m
-                    JOIN products p ON p.id=m.product_id ORDER BY m.created DESC,m.id DESC""",
+                    JOIN products p ON p.id=m.product_id WHERE m.warehouse_id=? ORDER BY m.created DESC,m.id DESC""",
+                (warehouse_id,),
             ),
         }
 
@@ -260,6 +328,7 @@ def report(
     request: Request,
     start: date,
     end: date,
+    warehouse_id: SiteId = 1,
     format: Literal["json", "xlsx", "pdf"] = "json",
     revision: str | None = None,
 ):
@@ -267,7 +336,7 @@ def report(
         accounts.identity(db, request, None if format == "json" else "export")
         if start > end:
             raise HTTPException(422, "Başlangıç tarihi bitişten sonra olamaz.")
-        data = reports.snapshot(db, start, end)
+        data = reports.snapshot(db, start, end, warehouse_id, site(db, warehouse_id))
     if format == "json":
         return data
     if revision is not None and revision != data["revision"]:
@@ -284,6 +353,150 @@ def report(
         content,
         media_type=mime,
         headers={
-            "Content-Disposition": f'attachment; filename="StockFlow_{start}_{end}.{format}"'
+            "Content-Disposition": f'attachment; filename="StockFlow_{warehouse_id}_{start}_{end}.{format}"'
         },
     )
+
+
+class Warehouse(Input):
+    name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=2, max_length=36)
+    ]
+
+
+class Transfer(Input):
+    reference: UUID
+    source: SiteId = Field(strict=True)
+    destination: SiteId = Field(strict=True)
+    product_id: SiteId = Field(strict=True)
+    quantity: Quantity
+    note: Text = "Depolar arası transfer"
+
+
+def locations(db):
+    return rows(
+        db,
+        """SELECT w.id,w.name,coalesce(sum(i.stock),0) AS stock,
+        coalesce(sum(i.reserved),0) AS reserved,coalesce(sum(i.available),0) AS available
+        FROM warehouses w LEFT JOIN inventory i ON i.warehouse_id=w.id
+        GROUP BY w.id ORDER BY w.id""",
+    )
+
+
+def history(db, wid):
+    return rows(
+        db,
+        """SELECT t.id,t.created,t.source,t.destination,t.quantity,t.note,
+        a.name AS source_name,b.name AS destination_name,p.name,p.sku,u.username
+        FROM transfers t JOIN warehouses a ON t.source=a.id JOIN warehouses b ON t.destination=b.id
+        JOIN users u ON t.actor=u.id JOIN products p ON t.product_id=p.id
+        WHERE ? IS NULL OR t.source=? OR t.destination=? ORDER BY t.id DESC""",
+        (wid, wid, wid),
+    )
+
+
+@app.get("/api/warehouses")
+def warehouses(request: Request):
+    with transaction() as db:
+        accounts.identity(db, request)
+        return locations(db)
+
+
+def save_site(request, item, wid=None):
+    with transaction(True) as db:
+        accounts.identity(db, request, "manage_sites")
+        name = " ".join(item.name.split())
+        key = name.replace("İ", "i").casefold()
+        try:
+            if wid is None:
+                wid = db.execute(
+                    "INSERT INTO warehouses(name,name_key) VALUES(?,?)", (name, key)
+                ).lastrowid
+            else:
+                site(db, wid)
+                db.execute(
+                    "UPDATE warehouses SET name=?,name_key=? WHERE id=?",
+                    (name, key, wid),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(409, "Bu depo adı zaten kayıtlı.") from exc
+        return {"id": wid, "name": name}
+
+
+@app.post("/api/warehouses", status_code=201)
+def create_site(request: Request, item: Warehouse):
+    return save_site(request, item)
+
+
+@app.put("/api/warehouses/{wid}")
+def rename_site(request: Request, wid: SiteId, item: Warehouse):
+    return save_site(request, item, wid)
+
+
+@app.get("/api/transfers")
+def transfers(request: Request, warehouse_id: SiteId | None = None):
+    with transaction() as db:
+        accounts.identity(db, request)
+        if warehouse_id is not None:
+            site(db, warehouse_id)
+        return history(db, warehouse_id)
+
+
+@app.post("/api/transfers")
+def transfer(request: Request, item: Transfer):
+    with transaction(True) as db:
+        actor = accounts.identity(db, request, "transfer")["id"]
+        ref = str(item.reference)
+        old = db.execute("SELECT * FROM transfers WHERE reference=?", (ref,)).fetchone()
+        if old:
+            if old["actor"] != actor or any(
+                old[k] != v for k, v in item.model_dump(exclude={"reference"}).items()
+            ):
+                raise HTTPException(
+                    409, "Transfer referansı başka bir işlemde kullanıldı."
+                )
+            return {"id": old["id"]}
+        if item.source == item.destination:
+            raise HTTPException(422, "Farklı bir hedef depo seçin.")
+        source = site(db, item.source)
+        destination = site(db, item.destination)
+        product = require(db, item.product_id, item.source)
+        if product["available"] < item.quantity:
+            raise HTTPException(
+                409, f"Transfer edilebilir stok {product['available']} adet."
+            )
+        created = now()
+        tid = db.execute(
+            """INSERT INTO transfers(reference,source,destination,product_id,quantity,actor,created,note)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            (
+                ref,
+                item.source,
+                item.destination,
+                item.product_id,
+                item.quantity,
+                actor,
+                created,
+                item.note,
+            ),
+        ).lastrowid
+        note = f"TR-{tid:04} · {source} > {destination}"
+        movement(
+            db,
+            item.product_id,
+            -item.quantity,
+            note,
+            created,
+            item.source,
+            transfer_id=tid,
+        )
+        movement(
+            db,
+            item.product_id,
+            item.quantity,
+            note,
+            created,
+            item.destination,
+            transfer_id=tid,
+        )
+        return {"id": tid}

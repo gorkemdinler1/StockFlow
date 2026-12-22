@@ -1,9 +1,14 @@
+CREATE TABLE IF NOT EXISTS warehouses(
+ id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE
+);
+INSERT INTO warehouses SELECT 1,'Merkez depo','merkez depo' WHERE NOT EXISTS(SELECT 1 FROM warehouses WHERE id=1);
 CREATE TABLE IF NOT EXISTS products(
  id INTEGER PRIMARY KEY,
  sku TEXT NOT NULL UNIQUE, name TEXT NOT NULL, category TEXT NOT NULL,
  price INTEGER NOT NULL CHECK(price>0), minimum INTEGER NOT NULL CHECK(minimum>=0)
 );
 CREATE TABLE IF NOT EXISTS orders(
+ warehouse_id INTEGER NOT NULL DEFAULT 1 REFERENCES warehouses(id),
  id INTEGER PRIMARY KEY, reference TEXT NOT NULL UNIQUE,
  customer TEXT NOT NULL, created TEXT NOT NULL,
  status TEXT NOT NULL CHECK(status IN ('open','shipped','cancelled'))
@@ -16,23 +21,14 @@ CREATE TABLE IF NOT EXISTS lines(
  PRIMARY KEY(order_id,product_id)
 );
 CREATE TABLE IF NOT EXISTS movements(
+ warehouse_id INTEGER NOT NULL DEFAULT 1 REFERENCES warehouses(id),
+ transfer_id INTEGER REFERENCES transfers(id),
  id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id),
  delta INTEGER NOT NULL CHECK(delta<>0), created TEXT NOT NULL, note TEXT NOT NULL,
  order_id INTEGER REFERENCES orders(id), UNIQUE(order_id,product_id)
 );
 CREATE INDEX IF NOT EXISTS ix_movements_product ON movements(product_id);
 CREATE INDEX IF NOT EXISTS ix_orders_created ON orders(created);
-CREATE VIEW IF NOT EXISTS inventory AS
-WITH physical AS (
- SELECT product_id, SUM(delta) AS units FROM movements GROUP BY product_id
-), pending AS (
- SELECT product_id, SUM(quantity) AS units FROM lines l JOIN orders o ON l.order_id=o.id
- WHERE o.status='open' GROUP BY product_id
-)
-SELECT p.*, coalesce(a.units,0) AS stock, coalesce(b.units,0) AS reserved,
- coalesce(a.units,0)-coalesce(b.units,0) AS available
-FROM products p LEFT JOIN physical a ON a.product_id=p.id LEFT JOIN pending b ON b.product_id=p.id;
-
 CREATE TABLE IF NOT EXISTS users(
  id INTEGER PRIMARY KEY,
  username TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -47,3 +43,30 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE INDEX IF NOT EXISTS ix_sessions_user ON sessions(user_id);
 CREATE TABLE IF NOT EXISTS setup_code(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS failures(host TEXT NOT NULL, at INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS transfers(
+ id INTEGER PRIMARY KEY, reference TEXT NOT NULL UNIQUE,
+ source INTEGER NOT NULL REFERENCES warehouses(id),
+ destination INTEGER NOT NULL REFERENCES warehouses(id),
+ product_id INTEGER NOT NULL REFERENCES products(id),
+ quantity INTEGER NOT NULL CHECK(quantity>0),
+ actor INTEGER NOT NULL REFERENCES users(id), created TEXT NOT NULL,
+ note TEXT NOT NULL, CHECK(source<>destination)
+);
+-- Warehouse indexes and views
+CREATE INDEX IF NOT EXISTS ix_orders_site ON orders(warehouse_id,created);
+CREATE INDEX IF NOT EXISTS ix_moves_site ON movements(warehouse_id,created);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_transfer_leg ON movements(transfer_id,warehouse_id);
+DROP VIEW IF EXISTS inventory;
+CREATE VIEW inventory AS
+WITH physical AS (
+ SELECT warehouse_id,product_id,SUM(delta) AS units FROM movements GROUP BY warehouse_id,product_id
+), pending AS (
+ SELECT o.warehouse_id,l.product_id,SUM(l.quantity) AS units FROM lines l JOIN orders o ON l.order_id=o.id
+ WHERE o.status='open' GROUP BY o.warehouse_id,l.product_id
+)
+SELECT w.id AS warehouse_id,p.*, coalesce(a.units,0) AS stock, coalesce(b.units,0) AS reserved,
+ coalesce(a.units,0)-coalesce(b.units,0) AS available
+FROM warehouses w CROSS JOIN products p
+LEFT JOIN physical a ON a.product_id=p.id AND a.warehouse_id=w.id
+LEFT JOIN pending b ON b.product_id=p.id AND b.warehouse_id=w.id;

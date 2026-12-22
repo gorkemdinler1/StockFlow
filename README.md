@@ -21,20 +21,34 @@ Upgrading an existing demo adds account tables to the same database. Keep the ex
 
 ## Team access
 
-Open **Kullanıcılar** as an administrator to add accounts, assign roles, reset passwords or disable access. All active users can see the full warehouse, including prices, customer names and movement history. The API checks permissions inside each inventory transaction.
+Open **Kullanıcılar** as an administrator to add accounts, assign roles, reset passwords or disable access. All active users can see all warehouses, including prices, customer names and movement history. The API checks permissions inside each inventory transaction.
 
 | Role | Permitted changes |
 | --- | --- |
 | Yönetici (admin) | All operations and management of other accounts |
-| Depo görevlisi (warehouse) | Add products, receive stock and ship orders |
+| Depo görevlisi (warehouse) | Add products, receive stock, transfer units and ship orders |
 | Satış görevlisi (sales) | Open and cancel orders |
 | İzleyici (viewer) | Read only |
 
 Use **Parolam** to change your own password. Changes to a user's role, status or password revoke that user's sessions. Keep access to an administrator account. The setup command cannot recover a lost password once accounts exist.
 
+## Warehouses and transfers
+
+Use **Aktif depo** to switch the dashboard, stock, orders, movement history and reports to one location. The catalog, prices and reorder thresholds are shared. A new warehouse starts with zero units of every product. Each order reserves stock at one location and ships from that same location.
+
+![Warehouse balances and searchable transfer history](warehouses.png)
+
+1. As an administrator, open **Depolar → Yeni depo** and create a second location. **Düzenle** renames an existing location without changing its ID.
+2. Select the source location. Choose **Transfer yap**, a destination, a product and a quantity. Confirm to move the units immediately.
+3. Check **Transfer geçmişi**. The same transfer appears as outgoing at the source and incoming at the destination. Filter by direction or search by transfer number, SKU, product, user, warehouse or note. Warehouse names in history reflect later renames.
+
+**Example** — With 10 physical units and 3 reserved, at most 7 can move. Moving 5 leaves the source with 5 physical and 2 available. The destination gains 5. The transfer record, actor and both ledger entries commit together. A failed receipt rolls back the deduction. A retry with the same UUID, payload and actor returns the original transfer ID.
+
+Existing installations assign prior orders and movements to **Merkez depo** (ID 1) on startup. Keep the existing volume. Older clients default to warehouse 1. Pass `warehouse_id` in the JSON body for products, receipts and orders, or as a query parameter for overview and reports. Permissions apply across all locations.
+
 ## Reports and exports
 
-Open **Raporlar** and choose a date range. The default covers the last 30 calendar days, including today. All signed-in roles can view the report. Administrators can download all four sections with **Excel indir** or **PDF indir**.
+Select a warehouse, open **Raporlar** and choose a date range. The default covers the last 30 calendar days, including today. All signed-in roles can view the report. Administrators can download all four sections with **Excel indir** or **PDF indir**.
 
 ![StockFlow report preview with order totals and inventory alerts](reports.png)
 
@@ -102,6 +116,10 @@ Passwords use Argon2id. The server stores session token digests and issues an ei
 | GET, POST | /api/users | List accounts or create an account as administrator |
 | PUT | /api/users/{uid} | Update another account as administrator |
 | GET | /api/reports?start=2026-01-01&end=2026-01-31 | JSON preview in kuruş. Append `&format=xlsx` or `&format=pdf` as admin and optionally `&revision=…` from the preview |
+| GET, POST | /api/warehouses | Read balances or create a warehouse with a name |
+| PUT | /api/warehouses/{wid} | Rename a warehouse |
+| GET | /api/transfers | List transfers, optionally filtered by warehouse_id |
+| POST | /api/transfers | Transfer stock using reference (UUID), source and destination IDs, product_id, quantity and optional note |
 | GET | /api/overview | Read inventory, orders, lines and movements in one consistent snapshot |
 | POST | /api/products | Add a product and optional opening quantity (use zero for none) |
 | POST | /api/products/{id}/receipts | Record a delivery with a note |
@@ -111,6 +129,6 @@ Passwords use Argon2id. The server stores session token digests and issues an ei
 
 ## Verification and scope
 
-Run `python -m unittest -v` for isolated API tests covering date boundaries, export permissions, workbook contents, session lifecycle and inventory rules. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through setup, administrator and viewer access, both file downloads, product creation, receipt, shipment, cancellation and movement history at mobile width.
+Run `python -m unittest -v` for isolated API tests covering date boundaries, export permissions, workbook contents, session lifecycle and inventory rules. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through setup, administrator and viewer access, both file downloads, product creation, receipt, shipment, cancellation, warehouse creation and transfer history at mobile width.
 
-StockFlow is a single-warehouse local demo. Keep it on loopback and use fictional data. A shared deployment would need HTTPS, a recovery process, backups and paginated queries for the growing order and movement history.
+StockFlow is a multi-warehouse local demo. Keep it on loopback and use fictional data. A shared deployment would need HTTPS, a recovery process, backups and paginated queries for the growing order and movement history.

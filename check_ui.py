@@ -36,7 +36,9 @@ with sync_playwright() as pl:
         page.locator('[name="' + key + '"]').fill(value)
 
     def submit():
-        with page.expect_response(lambda r: r.url.endswith("/api/overview")):
+        with page.expect_response(
+            lambda r: r.url.split("?")[0].endswith("/api/overview")
+        ):
             page.locator("#submit").click()
         page.wait_for_selector("#modal", state="hidden")
         page.locator("#toast").wait_for(state="visible")
@@ -133,5 +135,30 @@ with sync_playwright() as pl:
     page.locator("#search").fill("DEMO-1")
     assert page.locator("#content tbody tr").count() == 3
     print("PASS mobile product, receipt, multi-item shipment, cancellation and ledger")
+    click("sites")
+    click("newSite")
+    fill("name", "Ankara şubesi")
+    submit()
+    click("transfer")
+    page.select_option(
+        "select[name=product_id]", label="Vera çalışma sandalyesi · 21 adet"
+    )
+    fill("quantity", "5")
+    fill("note", "Şube açılışı")
+    submit()
+    page.locator("#history").get_by_text("−5").wait_for()
+    assert page.evaluate("document.body.scrollWidth") == 390
+    click("chooseSite")
+    page.locator("#history").get_by_text("+5").wait_for()
+    page.select_option("#direction", "out")
+    assert "Kayıt bulunamadı" in page.inner_text("#history")
+    page.select_option("#direction", "in")
+    assert "Şube açılışı" in page.inner_text("#history")
+    click("stock")
+    page.fill("#search", "MOB-208")
+    assert page.locator("#list tbody tr td").nth(3).inner_text() == "5"
+    print(
+        "PASS warehouse creation, transfer, history filters and destination inventory"
+    )
     assert not errors, errors
     browser.close()

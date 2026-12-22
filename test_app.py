@@ -294,3 +294,135 @@ class StockFlowTests(unittest.TestCase):
                 )
         self.client.cookies.clear()
         self.assertEqual(self.client.get(url).status_code, 401)
+
+    def transfer_data(self):
+        r = self.client.post("/api/warehouses", json={"name": "Ankara"})
+        self.assertEqual(r.status_code, 201)
+        return {
+            "source": 1,
+            "destination": r.json()["id"],
+            "reference": str(uuid4()),
+            "product_id": self.pid,
+            "quantity": 3,
+        }
+
+    def test_transfer_reservations_and_retry(self):
+        payload = self.transfer_data()
+        self.order(2)
+
+        def post(**updates):
+            return self.client.post("/api/transfers", json={**payload, **updates})
+
+        self.assertEqual(post(quantity=4).status_code, 409)
+        self.assertEqual(post(destination=1).status_code, 422)
+        self.assertEqual(post(destination=999).status_code, 404)
+        self.assertEqual(post(quantity=0).status_code, 422)
+        self.assertEqual(self.overview()["transfers"], [])
+        result = post()
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json(), post().json())
+        self.assertEqual(post(quantity=1).status_code, 409)
+        self.check_stock(2, 2)
+        dest = self.client.get("/api/overview?warehouse_id=2").json()
+        self.assertEqual(dest["products"][0]["available"], 3)
+        self.assertFalse(dest["orders"])
+        self.assertEqual(dest["transfers"], self.overview()["transfers"])
+        self.assertEqual(len(dest["transfers"]), 1)
+        self.assertEqual(dest["transfers"][0]["username"], "owner")
+        with app.transaction() as db:
+            legs = db.execute(
+                "SELECT warehouse_id,delta FROM movements WHERE transfer_id=? ORDER BY warehouse_id",
+                (result.json()["id"],),
+            )
+            self.assertEqual([tuple(r) for r in legs], [(1, -3), (2, 3)])
+
+    def test_local_fulfillment_and_reports(self):
+        self.client.post("/api/transfers", json=self.transfer_data())
+        order = {
+            "reference": str(uuid4()),
+            "customer": "Ankara",
+            "warehouse_id": 2,
+            "lines": [{"product_id": self.pid, "quantity": 3}],
+        }
+        oid = self.client.post("/api/orders", json=order).json()["id"]
+        self.assertEqual(
+            self.client.post(
+                "/api/orders", json=dict(order, warehouse_id=1)
+            ).status_code,
+            409,
+        )
+        self.assertEqual(self.order(3).status_code, 409)
+        self.client.put(f"/api/orders/{oid}/shipped")
+        self.client.post(
+            f"/api/products/{self.pid}/receipts",
+            json={"warehouse_id": 2, "quantity": 7, "note": "Mal kabul"},
+        )
+        self.check_stock(2, 0)
+        day = self.overview()["today"]
+        url = f"/api/reports?start=2000-01-01&end={day}"
+        self.assertEqual(self.client.get(url).json()["groups"][1]["rows"], [])
+        result = self.client.get(url + "&warehouse_id=2").json()
+        self.assertEqual(result["warehouse"], "Ankara")
+        self.assertEqual(result["groups"][1]["rows"][0][-1], 7797)
+        self.assertEqual(result["groups"][3]["rows"][0][2], 7)
+        self.assertEqual([r[3] for r in result["groups"][2]["rows"]], [7, -3, 3])
+
+    def test_competing_transfer_and_order(self):
+        payload = self.transfer_data()
+        start = Barrier(2)
+
+        def attempt(move):
+            start.wait(timeout=10)
+            if move:
+                return self.client.post("/api/transfers", json=payload).status_code
+            return self.order(4).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(attempt, [True, False])), [200, 409])
+        warehouses = self.client.get("/api/warehouses").json()
+        self.assertEqual(sum(w["stock"] for w in warehouses), 5)
+        self.assertTrue(all(w["available"] >= 0 for w in warehouses))
+
+    def test_site_permissions_and_history(self):
+        payload = self.transfer_data()
+        self.assertEqual(
+            self.client.post("/api/warehouses", json={"name": " ANKARA "}).status_code,
+            409,
+        )
+        self.client.post("/api/warehouses", json={"name": "İzmir"})
+        for role in ("viewer", "sales", "warehouse"):
+            c, _, _ = self.add_role(role)
+            self.assertEqual(
+                c.post("/api/warehouses", json={"name": "Ek depo"}).status_code, 403
+            )
+            self.assertEqual(
+                c.put("/api/warehouses/1", json={"name": "Ek depo"}).status_code, 403
+            )
+            self.assertEqual(
+                c.post("/api/transfers", json=payload).status_code,
+                200 if role == "warehouse" else 403,
+            )
+        self.assertEqual(
+            self.client.put("/api/warehouses/2", json={"name": "Depo B"}).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get("/api/transfers").json()[0]["destination_name"], "Depo B"
+        )
+        self.assertEqual(self.client.get("/api/transfers?warehouse_id=3").json(), [])
+        self.assertEqual(
+            self.client.get("/api/overview?warehouse_id=999").status_code, 404
+        )
+
+    def test_transfer_rolls_back_both_legs(self):
+        import sqlite3
+
+        payload = self.transfer_data()
+        with app.transaction(True) as db:
+            db.execute("""CREATE TRIGGER block_destination BEFORE INSERT ON movements
+            WHEN NEW.warehouse_id=2 BEGIN SELECT RAISE(ABORT,'destination blocked'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "destination blocked"):
+            self.client.post("/api/transfers", json=payload)
+        self.check_stock(5, 0)
+        self.assertEqual(self.client.get("/api/transfers").json(), [])
+        self.assertEqual(len(self.overview()["movements"]), 1)

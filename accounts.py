@@ -17,8 +17,18 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 Role = Literal["admin", "warehouse", "sales", "viewer"]
 PERMISSIONS = {
-    "admin": ["product", "receive", "order", "shipped", "cancelled", "users", "export"],
-    "warehouse": ["product", "receive", "shipped"],
+    "admin": [
+        "product",
+        "receive",
+        "order",
+        "shipped",
+        "cancelled",
+        "users",
+        "export",
+        "transfer",
+        "manage_sites",
+    ],
+    "warehouse": ["product", "receive", "shipped", "transfer"],
     "sales": ["order", "cancelled"],
     "viewer": [],
 }

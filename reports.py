@@ -36,15 +36,15 @@ def section(name, heads, rows):
     }
 
 
-def snapshot(db, start, end):
-    bounds = (start.isoformat(), end.isoformat() + "T23:59:59.999999+03:00")
+def snapshot(db, start, end, wid, warehouse):
+    bounds = (wid, start.isoformat(), end.isoformat() + "T23:59:59.999999+03:00")
     orders = []
     totals = {state: [0, 0] for state in STATES}
     for oid, created, buyer, state, qty, total in db.execute(
         """
         SELECT o.id,o.created,o.customer,o.status,sum(l.quantity),sum(l.price*l.quantity)
         FROM orders o JOIN lines l ON l.order_id=o.id
-        WHERE o.created BETWEEN ? AND ? GROUP BY o.id ORDER BY o.created DESC,o.id DESC""",
+        WHERE o.warehouse_id=? AND o.created BETWEEN ? AND ? GROUP BY o.id ORDER BY o.created DESC,o.id DESC""",
         bounds,
     ):
         totals[state][0] += 1
@@ -61,13 +61,16 @@ def snapshot(db, start, end):
         )
     moves = db.execute(
         """SELECT replace(substr(m.created,1,16),'T',' '),p.sku,p.name,m.delta,m.note
-        FROM movements m JOIN products p ON p.id=m.product_id WHERE m.created BETWEEN ? AND ?
+        FROM movements m JOIN products p ON p.id=m.product_id WHERE m.warehouse_id=? AND m.created BETWEEN ? AND ?
         ORDER BY m.created DESC,m.id DESC""",
         bounds,
     )
-    stock = db.execute("""SELECT sku,name,stock,reserved,available,minimum,
+    stock = db.execute(
+        """SELECT sku,name,stock,reserved,available,minimum,
         CASE WHEN available=0 THEN 'Tükendi' WHEN available<=minimum THEN 'Kritik' ELSE 'Yeterli' END
-        FROM inventory ORDER BY available<=minimum DESC,available,sku""")
+        FROM inventory WHERE warehouse_id=? ORDER BY available<=minimum DESC,available,sku""",
+        (wid,),
+    )
     groups = [
         section(
             "Sipariş özeti",
@@ -91,8 +94,13 @@ def snapshot(db, start, end):
         ),
     ]
     period = f"{start:%d.%m.%Y} – {end:%d.%m.%Y}"
-    revision = sha256(json.dumps([period, groups]).encode()).hexdigest()
-    return {"period": period, "groups": groups, "revision": revision}
+    revision = sha256(json.dumps([wid, warehouse, period, groups]).encode()).hexdigest()
+    return {
+        "warehouse": clean(warehouse),
+        "period": period,
+        "groups": groups,
+        "revision": revision,
+    }
 
 
 def caption(data, index):
@@ -118,7 +126,11 @@ def excel(data):
         ws = book.create_sheet(g["name"])
         n = len(g["heads"])
         for r, title in enumerate(
-            ["StockFlow   /   " + g["name"], caption(data, i)], 1
+            [
+                "StockFlow   /   " + g["name"],
+                data["warehouse"] + "   /   " + caption(data, i),
+            ],
+            1,
         ):
             ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=n)
             c = ws.cell(r, 1, title)
@@ -135,7 +147,8 @@ def excel(data):
             ws.append([excel_value(h, v) for h, v in zip(g["heads"], row)])
         for col, h in enumerate(g["heads"], 1):
             width = max(
-                [len(h) + 6, 20] + [len(str(r[col - 1])) + 4 for r in g["rows"]]
+                [len(h) + 6, 31 if i == 0 else 20]
+                + [len(str(r[col - 1])) + 4 for r in g["rows"]]
             )
             ws.column_dimensions[get_column_letter(col)].width = min(85, width)
             for r in range(3, len(g["rows"]) + 4):
@@ -195,6 +208,7 @@ def draw_pdf(data):
 
     def header():
         text(32, h - 42, "StockFlow", 19, True, "#007C69")
+        text(170, h - 40, data["warehouse"], 11, True)
         text(w - 32, h - 40, data["period"], 11, True, right=True)
         text(
             32,
