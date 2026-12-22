@@ -102,3 +102,29 @@ CREATE TABLE IF NOT EXISTS product_barcodes(
  product_id INTEGER PRIMARY KEY REFERENCES products(id),
  code TEXT NOT NULL UNIQUE COLLATE NOCASE
 );
+
+CREATE TABLE IF NOT EXISTS customers(
+ id INTEGER PRIMARY KEY,
+ name TEXT NOT NULL, contact TEXT NOT NULL, address TEXT NOT NULL,
+ active INTEGER NOT NULL CHECK(active IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS order_customers(
+ order_id INTEGER PRIMARY KEY REFERENCES orders(id),
+ customer_id INTEGER NOT NULL REFERENCES customers(id)
+);
+CREATE TABLE IF NOT EXISTS customer_entries(
+ id INTEGER PRIMARY KEY,
+ customer_id INTEGER NOT NULL REFERENCES customers(id),
+ created TEXT NOT NULL, actor INTEGER NOT NULL REFERENCES users(id),
+ kind TEXT NOT NULL CHECK(kind IN ('invoice','debit','credit','payment')),
+ amount INTEGER NOT NULL CHECK(amount>0), note TEXT NOT NULL,
+ reference TEXT UNIQUE, order_id INTEGER UNIQUE REFERENCES orders(id),
+ snapshot TEXT,
+ CHECK((kind='invoice' AND order_id IS NOT NULL AND snapshot IS NOT NULL AND reference IS NULL)
+    OR (kind<>'invoice' AND order_id IS NULL AND snapshot IS NULL AND reference IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS ix_customer_entries ON customer_entries(customer_id,id);
+CREATE VIEW IF NOT EXISTS customer_ledger AS
+ SELECT id,customer_id,created,actor,kind,amount,note,order_id,
+ CASE WHEN kind IN ('debit','invoice') THEN amount ELSE -amount END AS delta
+ FROM customer_entries;

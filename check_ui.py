@@ -141,7 +141,7 @@ with sync_playwright() as pl:
     page.wait_for_selector(".bar")
     assert (
         page.locator(
-            '[data-act="users"],[data-act="receive"],[data-act="order"]'
+            '[data-act="customers"],[data-act="users"],[data-act="receive"],[data-act="order"]'
         ).count()
         == 0
     )
@@ -163,6 +163,13 @@ with sync_playwright() as pl:
     print(
         "PASS initial setup, admin creation of a viewer, logout and read-only controls"
     )
+    click("customers")
+    page.click("#newCustomer")
+    fill("name", "Test Şirket")
+    fill("contact", "ofis@example.com")
+    fill("address", "Çankaya, Ankara")
+    submit()
+    page.wait_for_selector("#addEntry")
     click("stock")
     click("product")
     for k, v in [
@@ -182,7 +189,8 @@ with sync_playwright() as pl:
     submit()
     click("orders")
     click("order")
-    fill("customer", "Test Şirket")
+    page.select_option("#buyerId", value="1")
+    assert page.input_value('[name="customer"]') == "Test Şirket"
     page.locator("#lines select").first.select_option(label="Test Ürün · 10 adet")
     click("addline")
     assert page.locator("#lines select").count() == 2
@@ -192,6 +200,27 @@ with sync_playwright() as pl:
     click("detail")
     submit()
     assert "Sevk edildi" in page.locator("#content tbody tr").first.inner_text()
+    click("detail")
+    click("invoice")
+    submit()
+    page.wait_for_selector(".invoiceLink")
+    with page.expect_download() as invoice:
+        page.click(".invoiceLink")
+    assert invoice.value.path().read_bytes().startswith(b"%PDF")
+    for kind, amount, note in [
+        ("payment", "500", "Banka havalesi"),
+        ("debit", "80", "Nakliye"),
+        ("credit", "25", "İndirim"),
+    ]:
+        page.click("#addEntry")
+        page.select_option('[name="kind"]', value=kind)
+        fill("amount", amount)
+        fill("note", note)
+        submit()
+        page.locator("#billingView").get_by_text(note, exact=True).wait_for()
+    assert page.locator("#billingView tbody tr").count() == 4
+    assert page.evaluate("document.body.scrollWidth") == 390
+    print("PASS customer account, invoicing, PDF and three account movement types")
     click("orders")
     click("order")
     fill("customer", "İptal işlemi")

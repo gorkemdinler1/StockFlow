@@ -657,3 +657,174 @@ class StockFlowTests(unittest.TestCase):
             self.client.get("/api/scan?warehouse_id=999&code=LAMP-1").status_code, 404
         )
         self.assertEqual(self.overview(), before)
+
+    def customer_card(self, name="Demo"):
+        r = self.client.post("/api/customers", json={"name": name, "address": "Ankara"})
+        self.assertEqual(r.status_code, 201)
+        return r.json()["id"]
+
+    def test_account_statement_and_entry_retries(self):
+        cid = self.customer_card()
+        path = f"/api/customers/{cid}"
+        for kind, amount in [("debit", 3400), ("credit", 400), ("payment", 3200)]:
+            payload = {
+                "kind": kind,
+                "amount": amount,
+                "note": "Kayıt",
+                "reference": str(uuid4()),
+            }
+            first = self.client.post(path + "/entries", json=payload)
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(
+                self.client.post(path + "/entries", json=payload).json(), first.json()
+            )
+            self.assertEqual(
+                self.client.post(
+                    path + "/entries", json=dict(payload, amount=500)
+                ).status_code,
+                409,
+            )
+        statement = self.client.get(path + "/ledger").json()
+        self.assertEqual(
+            [r["balance"] for r in statement["entries"]], [-200, 3000, 3400]
+        )
+        self.assertEqual(self.client.get("/api/customers").json()[0]["balance"], -200)
+        for bad in [
+            {"amount": 0},
+            {"amount": -5},
+            {"kind": "invoice"},
+            {"amount": 2.1},
+        ]:
+            self.assertEqual(
+                self.client.post(
+                    path + "/entries", json={**payload, **bad}
+                ).status_code,
+                422,
+            )
+        self.check_stock(5, 0)
+
+    def test_concurrent_legacy_invoice(self):
+        cid = self.customer_card()
+        oid = self.order(2).json()["id"]
+        path = f"/api/orders/{oid}/invoice"
+        payload = {"customer_id": cid}
+        self.assertEqual(self.client.post(path, json=payload).status_code, 409)
+        self.client.put(f"/api/orders/{oid}/shipped")
+        before = self.overview()["movements"]
+        start = Barrier(5)
+
+        def issue(_):
+            start.wait(timeout=10)
+            return self.client.post(path, json=payload).json()["id"]
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            ids = list(pool.map(issue, range(5)))
+        self.assertEqual(len(set(ids)), 1)
+        statement = self.client.get(f"/api/customers/{cid}/ledger").json()
+        self.assertEqual((len(statement["entries"]), statement["balance"]), (1, 5198))
+        other = self.customer_card()
+        self.assertEqual(
+            self.client.post(path, json={"customer_id": other}).status_code, 409
+        )
+        self.assertEqual(self.overview()["movements"], before)
+        self.assertEqual(self.overview()["orders"][0]["invoice_id"], ids[0])
+
+    def test_invoice_snapshot_and_same_name_customers(self):
+        import json
+
+        first = self.customer_card()
+        other = self.customer_card()
+        order = {
+            "customer": "Demo",
+            "customer_id": first,
+            "reference": str(uuid4()),
+            "lines": [{"product_id": self.pid, "quantity": 1}],
+        }
+        oid = self.client.post("/api/orders", json=order).json()["id"]
+        self.assertEqual(
+            self.client.post(
+                "/api/orders", json=dict(order, customer_id=other)
+            ).status_code,
+            409,
+        )
+        self.client.put(f"/api/orders/{oid}/shipped")
+        url = f"/api/orders/{oid}/invoice"
+        self.assertEqual(
+            self.client.post(url, json={"customer_id": other}).status_code, 409
+        )
+        with app.transaction(True) as db:
+            db.execute("UPDATE products SET price=9900")
+        iid = self.client.post(url, json={"customer_id": first}).json()["id"]
+        self.client.put(
+            f"/api/customers/{first}", json={"name": "Yeni isim", "active": False}
+        )
+        with app.transaction(True) as db:
+            db.execute("UPDATE products SET name='Sonraki'")
+            row = db.execute(
+                "SELECT amount,snapshot FROM customer_entries WHERE id=?", (iid,)
+            ).fetchone()
+        details = json.loads(row["snapshot"])
+        self.assertEqual(
+            (details["customer"]["name"], details["lines"][0]["name"], row["amount"]),
+            ("Demo", "Lamba", 2599),
+        )
+        self.assertEqual(
+            self.client.get(f"/api/customers/{other}/ledger").json()["balance"], 0
+        )
+        self.assertTrue(
+            self.client.get(f"/api/invoices/{iid}/pdf").content.startswith(b"%PDF")
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/orders", json=dict(order, reference=str(uuid4()))
+            ).status_code,
+            409,
+        )
+
+    def test_billing_permissions(self):
+        cid = self.customer_card()
+        oid = self.order(1).json()["id"]
+        self.client.put(f"/api/orders/{oid}/shipped")
+        sale, _, _ = self.add_role("sales")
+        url = f"/api/orders/{oid}/invoice"
+        iid = sale.post(url, json={"customer_id": cid}).json()["id"]
+        for role in ("viewer", "warehouse", "sales"):
+            client = sale if role == "sales" else self.add_role(role)[0]
+            expected = 200 if role == "sales" else 403
+            for route in [
+                "/api/customers",
+                f"/api/customers/{cid}/ledger",
+                f"/api/invoices/{iid}/pdf",
+            ]:
+                self.assertEqual(client.get(route).status_code, expected)
+            self.assertEqual(
+                client.post(url, json={"customer_id": cid}).status_code, expected
+            )
+            payload = {
+                "kind": "payment",
+                "amount": 100,
+                "reference": str(uuid4()),
+                "note": "Demo",
+            }
+            self.assertEqual(
+                client.post(f"/api/customers/{cid}/entries", json=payload).status_code,
+                403,
+            )
+            if role != "sales":
+                self.assertFalse(client.get("/api/overview").json()["customers"])
+        self.client.cookies.clear()
+        self.assertEqual(self.client.get(f"/api/invoices/{iid}/pdf").status_code, 401)
+
+    def test_cancelled_order_cannot_be_invoiced(self):
+        cid = self.customer_card()
+        oid = self.order(1).json()["id"]
+        self.client.put(f"/api/orders/{oid}/cancelled")
+        self.assertEqual(
+            self.client.post(
+                f"/api/orders/{oid}/invoice", json={"customer_id": cid}
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/customers/{cid}/ledger").json()["entries"], []
+        )

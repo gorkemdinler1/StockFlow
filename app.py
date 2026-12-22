@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 import accounts
+import billing
 import labels
 import procurement
 import reports
@@ -83,10 +84,11 @@ async def lifespan(_):
     yield
 
 
-app = FastAPI(title="StockFlow", version="2.2.0", lifespan=lifespan)
+app = FastAPI(title="StockFlow", version="2.3.0", lifespan=lifespan)
 accounts.install(app, transaction)
 procurement.install(app, transaction, now)
 labels.install(app, transaction)
+billing.install(app, transaction, now)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
@@ -141,6 +143,7 @@ class Line(Input):
 
 class Order(LocalInput):
     reference: UUID
+    customer_id: SiteId | None = None
     customer: Text
     lines: list[Line] = Field(min_length=1, max_length=50)
 
@@ -223,8 +226,12 @@ def reserve(db, order, date):
                 "SELECT product_id,quantity FROM lines WHERE order_id=?", (old["id"],)
             )
         )
+        link = db.execute(
+            "SELECT customer_id FROM order_customers WHERE order_id=?", (old["id"],)
+        ).fetchone()
         if (
-            old["warehouse_id"] != order.warehouse_id
+            (link[0] if link else None) != order.customer_id
+            or old["warehouse_id"] != order.warehouse_id
             or old["customer"] != order.customer
             or request != previous
         ):
@@ -234,6 +241,13 @@ def reserve(db, order, date):
         "INSERT INTO orders(reference,customer,created,status,warehouse_id) VALUES(?,?,?,'open',?)",
         (reference, order.customer, date, order.warehouse_id),
     ).lastrowid
+    if order.customer_id is not None:
+        buyer = billing.customer(db, order.customer_id)
+        if not buyer["active"] or buyer["name"] != order.customer:
+            raise HTTPException(
+                409, "Müşteri kartı değişmiş veya pasif. Lütfen yenileyin."
+            )
+        db.execute("INSERT INTO order_customers VALUES(?,?)", (oid, order.customer_id))
     for pid, qty in request.items():
         product = require(db, pid, order.warehouse_id)
         if product["available"] < qty:
@@ -296,13 +310,27 @@ def overview(
     warehouse_id: SiteId = 1,
 ):
     with transaction() as db:
-        accounts.identity(db, request, None)
+        actor = accounts.identity(db, request, None)
         site(db, warehouse_id)
         orders = rows(
             db,
             "SELECT id,customer,created,status,warehouse_id FROM orders WHERE warehouse_id=? ORDER BY created DESC,id DESC",
             (warehouse_id,),
         )
+        buyers = []
+        if "billing" in actor["permissions"]:
+            buyers = rows(db, "SELECT id,name,active FROM customers ORDER BY name,id")
+            links = {
+                r["id"]: r
+                for r in db.execute(
+                    """SELECT o.id,coalesce(k.customer_id,e.customer_id) AS customer_id,e.id AS invoice_id
+                FROM orders o LEFT JOIN order_customers k ON k.order_id=o.id
+                LEFT JOIN customer_entries e ON e.order_id=o.id WHERE o.warehouse_id=?""",
+                    (warehouse_id,),
+                )
+            }
+            for o in orders:
+                o.update(dict(links[o["id"]]))
         by_id = {o["id"]: o for o in orders}
         for order in orders:
             order.update(lines=[], total=0)
@@ -316,6 +344,7 @@ def overview(
             order["total"] += line["quantity"] * line["price"]
         return {
             "today": now()[:10],
+            "customers": buyers,
             "warehouse_id": warehouse_id,
             "warehouses": locations(db),
             "transfers": history(db, warehouse_id),

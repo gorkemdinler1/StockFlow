@@ -28,9 +28,10 @@ PERMISSIONS = {
         "transfer",
         "manage_sites",
         "finance",
+        "billing",
     ],
     "warehouse": ["product", "receive", "shipped", "transfer"],
-    "sales": ["order", "cancelled"],
+    "sales": ["order", "cancelled", "billing"],
     "viewer": [],
 }
 COOKIE = "stockflow_session"

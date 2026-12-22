@@ -27,10 +27,30 @@ Open **Kullanıcılar** as an administrator to add accounts, assign roles, reset
 | --- | --- |
 | Yönetici (admin) | All operations and management of other accounts |
 | Depo görevlisi (warehouse) | Add products, manage barcodes, receive stock, transfer units and ship orders |
-| Satış görevlisi (sales) | Open and cancel orders |
+| Satış görevlisi (sales) | Open and cancel orders, manage customers, read statements and issue sample invoices |
 | İzleyici (viewer) | Read only |
 
 Use **Parolam** to change your own password. Changes to a user's role, status or password revoke that user's sessions. Keep access to an administrator account. The setup command cannot recover a lost password once accounts exist.
+
+## Customers, statements and invoicing
+
+![StockFlow customer ledger showing a sample invoice, a payment and two adjustments](customers.png)
+
+1. Open **Müşteriler → Yeni müşteri** to create a shared customer card. Each card has a unique ID, so two businesses can have the same name. Search by name, contact or ID. Filter by balance or inactive status.
+2. In **Yeni sipariş**, select the customer card. Existing free-text orders keep their original names. They require an explicit account choice when invoicing, with no automatic name matching.
+3. Ship the order. In **Siparişler → İncele**, choose **Fatura oluştur**. Confirmation creates one invoice and one debit represented by the same immutable row. Repeated requests for that order and customer reuse the same invoice. Reopen the PDF from the order or the statement.
+4. As an administrator, select **Cari hareket** to record a collection, debit or credit. Each submission has a UUID. A retry reuses the existing entry. To correct a manual posting, add a documented offsetting entry.
+
+The account spans all warehouses. A positive balance means the customer owes the store. A negative balance means the customer has credit. Collections are included in credits. Inactive accounts can still receive settlements. Statements show the running balance after each posting, newest first.
+
+| Example | Debit (TL) | Credit (TL) | Outstanding (TL) |
+| --- | ---: | ---: | ---: |
+| Shipped order invoiced | 1,305.35 | | 1,305.35 |
+| Bank collection | | 500.00 | 805.35 |
+| Delivery charge | 80.00 | | 885.35 |
+| Discount | | 25.00 | 860.35 |
+
+The PDF is a **demonstration invoice**. It uses order-line prices and snapshots the customer, location and products at issue. Later edits do not rewrite it. There is no separate tax calculation, fiscal submission, payment processing or e-invoicing integration. Manual entries do not affect stock or the shipment-based profit report. Collections are tracked at account level, without allocation to individual invoices.
 
 ## Product labels and scanning
 
@@ -165,15 +185,21 @@ Passwords use Argon2id. The server stores session token digests and issues an ei
 | GET | /api/scan?code=MOB-208&warehouse_id=1 | Resolve a SKU or packaging code in the selected warehouse |
 | GET | /api/products/{pid}/label/{kind} | Download a barcode or QR PNG, or a PDF using barcode, qr or pdf |
 | PUT | /api/products/{pid}/barcode | Set or clear the additional code using the code field |
+| GET, POST | /api/customers | Read shared balances or create a customer card |
+| PUT | /api/customers/{cid} | Update name, contact, address and active status |
+| GET | /api/customers/{cid}/ledger | Read the statement and running balances |
+| POST | /api/customers/{cid}/entries | Admin only. Supply a UUID reference, kind (payment, debit or credit), positive amount in kuruş and note |
+| POST | /api/orders/{oid}/invoice | Issue a sample invoice for a shipped order with customer_id |
+| GET | /api/invoices/{iid}/pdf | Download the original invoice snapshot as PDF |
 | GET | /api/overview | Read inventory, orders, lines and movements in one consistent snapshot |
 | POST | /api/products | Add a product and optional opening quantity (use zero for none) |
 | POST | /api/products/{id}/receipts | Record a delivery with a note |
-| POST | /api/orders | Reserve one or more products for a customer |
+| POST | /api/orders | Reserve products with a customer name and optional matching customer_id |
 | PUT | /api/orders/{id}/shipped | Deduct stock and close the order |
 | PUT | /api/orders/{id}/cancelled | Release a reservation |
 
 ## Verification and scope
 
-Run `python -m unittest -v` for isolated API tests covering concurrent goods receipt, FIFO transfer costs, missing costs, losses, date boundaries, export permissions, workbook contents, session lifecycle and inventory rules. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through setup, administrator and viewer access, both file downloads, product creation, receipt, shipment, cancellation, warehouse creation and transfer history at mobile width.
+Run `python -m unittest -v` for isolated API tests covering concurrent invoice issuance, ledger retries, customer permissions, concurrent goods receipt, FIFO transfer costs, missing costs, losses, date boundaries, export permissions, workbook contents, session lifecycle and inventory rules. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through setup, administrator and viewer access, both file downloads, product creation, receipt, shipment, cancellation, warehouse creation and transfer history at mobile width.
 
 StockFlow is a multi-warehouse local demo. Keep it on loopback and use fictional data. A shared deployment would need HTTPS, a recovery process, backups and paginated queries for the growing order and movement history.
