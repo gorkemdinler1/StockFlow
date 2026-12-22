@@ -1,5 +1,8 @@
 const $ = (id) => document.getElementById(id);
 const paths = {
+  procurement:
+    "M3 4h3l3 12h10l3-9H7M11 20a1 1 0 11-2 0 1 1 0 012 0m9 0a1 1 0 11-2 0 1 1 0 012 0",
+  profit: "M3 18l7-7 4 4 7-9M14 6h7v7",
   sites: "M2 21V8l10-5 10 5v13H2zM6 21V11h12v10M6 15h12M6 19h12",
   reports: "M3 3v18h18M8 17v-5m5 5V5m5 12V9",
   users:
@@ -50,6 +53,8 @@ const pages = {
   orders: "Siparişler",
   moves: "Hareketler",
   sites: "Depolar",
+  procurement: "Satın alma",
+  profit: "Kâr analizi",
   reports: "Raporlar",
 };
 const status = (p) =>
@@ -82,6 +87,8 @@ let user = null,
   version = 0;
 const can = (key) => user?.permissions.includes(key);
 const rights = {
+  procurement: "finance",
+  profit: "finance",
   product: "product",
   receive: "receive",
   order: "order",
@@ -99,6 +106,8 @@ function lock(setup = false, message = "") {
   clearTimeout(toastTimer);
   user = null;
   data = null;
+  profitDates = null;
+  $("actions").onclick = null;
   users = [];
   page = "home";
   filter = query = "";
@@ -447,10 +456,13 @@ function go(next, f = "") {
   window.scrollTo(0, 0);
 }
 function render() {
+  $("actions").onclick = null;
   $("nav").innerHTML = Object.entries(pages)
     .map(([k, v]) => btn(k, icon(k) + v, k === page ? "active" : ""))
     .join("");
   $("title").textContent = pages[page];
+  if (page === "procurement" && can("finance")) return buyingPage();
+  if (page === "profit" && can("finance")) return profitPage();
   if (page === "sites") return sitesPage();
   if (page === "reports") return reportsPage();
   if (page === "users" && can("users")) {

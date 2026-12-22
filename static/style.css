@@ -850,3 +850,52 @@ label select {
     margin: 0;
   }
 }
+.financeSection {
+  margin-top: 20px;
+}
+.finance strong {
+  overflow-wrap: anywhere;
+}
+.poLine {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.poLine label {
+  margin: 4px 0;
+}
+.poLine select {
+  max-width: 100%;
+}
+.gain {
+  color: #007a67;
+}
+.loss {
+  color: #b52332;
+}
+#poFilter {
+  max-width: 42%;
+}
+#buyView .row h2 {
+  min-width: 0;
+}
+@media (max-width: 600px) {
+  #buyView .row {
+    flex-wrap: wrap;
+  }
+  .finance .metric {
+    padding: 12px;
+  }
+  .finance .metric strong {
+    font-size: 18px;
+  }
+}
+.costNotice {
+  margin-bottom: 18px;
+  color: #84470b;
+  background: #fff5df;
+}
+.costNotice a {
+  color: #006957;
+  display: inline-block;
+  margin-left: 8px;
+}
