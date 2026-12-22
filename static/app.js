@@ -1,5 +1,18 @@
 const $ = (id) => document.getElementById(id);
 const paths = {
+  menu: "M3 6h18M3 12h18M3 18h18",
+  search: "M20 20l-5-5M17 10a7 7 0 11-14 0 7 7 0 0114 0",
+  bell: "M18 9a6 6 0 00-12 0c0 7-3 6-3 8h18c0-2-3-1-3-8M10 21h4",
+  refresh: "M20 5v5h-5M4 19v-5h5M5 9a8 8 0 0114-1M19 15a8 8 0 01-14 1",
+  right: "M9 5l7 7-7 7",
+  down: "M6 9l6 6 6-6",
+  arrow: "M4 12h16m-6-6 6 6-6 6",
+  calendar: "M4 5h16v16H4zM8 3v4m8-4v4M4 10h16",
+  docs: "M5 3h10l4 4v14H5zM14 3v6h5M8 13h8M8 17h6",
+  logout: "M10 4H4v16h6M9 12h12m-5-5 5 5-5 5",
+  key: "M16 13a5 5 0 110-10 5 5 0 010 10ZM12 12l-9 9v-4l2-2h3v-3z",
+  lamp: "M8 3h8l4 10H4zM12 13v8m-5 0h10",
+  monitor: "M3 4h18v12H3zM12 16v4M7 20h10",
   customers: "M4 3h16v18l-4-2-4 2-4-2-4 2zM8 8h8M8 12h8M8 16h4",
   scanner: "M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5M7 8v8m3-8v8m4-8v8m3-8v8",
   procurement:
@@ -109,6 +122,7 @@ const rights = {
 };
 function lock(setup = false, message = "") {
   disposeScan();
+  closeShell();
   version++;
   clearTimeout(expireTimer);
   clearTimeout(toastTimer);
@@ -162,8 +176,7 @@ async function session() {
       return;
     }
     user = result;
-    $("account").innerHTML =
-      `<div><b>${esc(user.username)}</b><small>${roles[user.role]}</small></div>${btn("password", "Parolam")}${btn("logout", "Çıkış yap")}`;
+    accountMenu();
     document.body.classList.remove("locked");
     clearTimeout(expireTimer);
     expireTimer = setTimeout(
@@ -446,6 +459,7 @@ async function refresh(wid = data?.warehouse_id ?? 1) {
     const next = await api("overview?warehouse_id=" + wid);
     const people = can("users") ? await api("users") : [];
     if (seq !== refreshId || epoch !== version || !user) return;
+    lastLoad = new Date();
     data = next;
     $("site").innerHTML = siteOptions(data.warehouses);
     $("site").value = data.warehouse_id;
@@ -468,9 +482,7 @@ function go(next, f = "") {
 function render() {
   disposeScan();
   $("actions").onclick = null;
-  $("nav").innerHTML = Object.entries(pages)
-    .map(([k, v]) => btn(k, icon(k) + v, k === page ? "active" : ""))
-    .join("");
+  renderShell();
   $("title").textContent = pages[page];
   if (page === "procurement" && can("finance")) return buyingPage();
   if (page === "profit" && can("finance")) return profitPage();
@@ -508,7 +520,12 @@ function render() {
     return;
   }
   const choices = {
-    stock: { alert: "Kritik stoklar", ok: "Yeterli", empty: "Tükendi" },
+    stock: {
+      alert: "Kritik stoklar",
+      ok: "Yeterli",
+      low: "Düşük",
+      empty: "Tükendi",
+    },
     orders: label,
     moves: { in: "Girişler", out: "Çıkışlar" },
   }[page];
@@ -741,70 +758,6 @@ function reportsPage() {
   form.requestSubmit();
 }
 
-function dashboard() {
-  const p = data.products,
-    orders = data.orders;
-  const alerts = p
-    .filter((x) => status(x) !== "ok")
-    .sort((a, b) => a.available - b.available);
-  const open = orders.filter((o) => o.status === "open");
-  const cards = [
-    [
-      "money",
-      "Stok değeri",
-      money(sum(p, (x) => x.stock * x.price)),
-      "Satış fiyatlarıyla",
-      "",
-    ],
-    [
-      "stock",
-      "Toplam stok",
-      sum(p, (x) => x.stock).toLocaleString("tr-TR") + " adet",
-      p.length + " farklı ürün",
-      "blue",
-    ],
-    [
-      "orders",
-      "Açık sipariş",
-      open.length,
-      money(sum(open, (o) => o.total)) + " tutarında",
-      "violet",
-    ],
-    [
-      "warn",
-      "Kritik ürün",
-      alerts.length,
-      alerts.filter((x) => !x.available).length + " ürün tükendi",
-      "orange",
-    ],
-  ];
-  const days = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(data.today + "T12:00:00Z");
-    d.setUTCDate(d.getUTCDate() + i - 6);
-    return {
-      day: d.toLocaleDateString("tr-TR", { weekday: "short", timeZone: "UTC" }),
-      count: orders.filter((o) =>
-        o.created.startsWith(d.toISOString().slice(0, 10)),
-      ).length,
-    };
-  });
-  const max = 4 * Math.ceil(Math.max(4, ...days.map((d) => d.count)) / 4);
-  $("content").innerHTML =
-    `<div class="grid">${cards.map(([i, t, v, s, c]) => `<div class="card metric"><div class="label">${t}<span class="tile ${c}">${icon(i)}</span></div><strong>${v}</strong><small>${s}</small></div>`).join("")}</div>
-    <div class="split"><div class="card pad"><div class="row"><div><h2>Sipariş trafiği</h2><small>Son 7 günde oluşturulan siparişler</small></div><b>${sum(days, (d) => d.count)} sipariş</b></div>
-    <div class="chart">${[0, 1, 2, 3, 4].map((i) => `<div class="axis" style="bottom:${25 * i}%"><span>${(max * i) / 4}</span></div>`).join("")}${days.map((d, i) => `<div class="bar ${i === 6 ? "last" : ""}" style="height:${(d.count * 100) / max}%"><b>${d.count}</b><span>${d.day}</span></div>`).join("")}</div></div>
-    <div class="card pad"><div class="row"><h2>Stok uyarıları</h2>${btn("alerts", "Tümünü gör →", "link")}</div>
-    <div class="alerts">${
-      alerts
-        .slice(0, 4)
-        .map(
-          (item) =>
-            `<div class="row alert"><div>${sku(item)}</div>${badge(status(item), item.available ? item.available + " kaldı" : "Tükendi")}${btn("receive", "+ Ekle", "", item.id)}</div>`,
-        )
-        .join("") || '<div class="none">Kritik stokta ürün yok.</div>'
-    }</div></div></div>
-    <div class="card"><div class="row pad"><h2>Son siparişler</h2>${btn("orders", "Tümünü gör →", "link")}</div>${orderTable(orders.slice(0, 5))}</div>`;
-}
 const field = (title, name, type = "text", extra = "") =>
   `<label>${title}<input required name="${name}" type="${type}" ${type === "text" ? 'maxlength="80"' : ""} ${extra}></label>`;
 const options = (id, available = false) =>
@@ -1085,4 +1038,5 @@ $("modal").addEventListener("close", () => {
   $("fields").replaceChildren();
   action = null;
 });
+initShell();
 session();

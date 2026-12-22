@@ -9,6 +9,8 @@
     <script defer src="/static/zxing.min.js"></script>
     <script defer src="/static/scanner.js"></script>
     <script defer src="/static/billing.js"></script>
+    <link rel="stylesheet" href="/static/workspace.css" />
+    <script defer src="/static/dashboard.js"></script>
     <script defer src="/static/app.js"></script>
   </head>
   <body class="locked">
@@ -62,16 +64,53 @@
           <path d="M2 24v5l16 7 16-7v-5l-16 7Z" fill="#27a78e" /></svg
         >StockFlow
       </div>
-      <div id="account"></div>
-      <label class="sitePicker">Aktif depo<select id="site"></select></label>
-      <nav id="nav"></nav>
+      <button type="button" id="closeMenu" aria-label="Menüyü kapat">×</button>
+      <nav id="nav" aria-label="Ana menü"></nav>
       <div class="bottom">
         <a href="/docs" target="_blank" rel="noopener" id="docs"
           >API dokümanı</a
         >
       </div>
     </aside>
+    <button id="shade" aria-label="Menüyü kapat" tabindex="-1"></button>
     <main>
+      <div class="topbar">
+        <button
+          id="menu"
+          aria-controls="nav"
+          aria-label="Menü"
+          aria-expanded="false"
+        ></button>
+        <button id="openSearch" aria-label="Hızlı ara"></button>
+        <div class="tools">
+          <label class="warehousePick"
+            ><span id="whMark"></span
+            ><select aria-label="Aktif depo" id="site"></select
+          ></label>
+          <button
+            id="reloadData"
+            title="Verileri yenile"
+            aria-label="Verileri yenile"
+          ></button>
+          <button
+            id="notifications"
+            title="Stok uyarıları"
+            aria-label="Stok uyarıları"
+          ></button>
+          <div id="account"></div>
+        </div>
+      </div>
+      <dialog id="finder" aria-label="Hızlı arama">
+        <div class="row">
+          <input
+            id="lookup"
+            autocomplete="off"
+            placeholder="Ürün, sipariş veya sayfa ara…"
+            aria-label="Arama metni"
+          /><button id="exitSearch" aria-label="Kapat" class="icon">×</button>
+        </div>
+        <div id="matches"></div>
+      </dialog>
       <header>
         <div>
           <h1 id="title">Genel bakış</h1>
