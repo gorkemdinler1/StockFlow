@@ -70,3 +70,30 @@ SELECT w.id AS warehouse_id,p.*, coalesce(a.units,0) AS stock, coalesce(b.units,
 FROM warehouses w CROSS JOIN products p
 LEFT JOIN physical a ON a.product_id=p.id AND a.warehouse_id=w.id
 LEFT JOIN pending b ON b.product_id=p.id AND b.warehouse_id=w.id;
+
+CREATE TABLE IF NOT EXISTS suppliers(
+ id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_key TEXT UNIQUE NOT NULL,
+ contact TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS purchases(
+ id INTEGER PRIMARY KEY, reference TEXT UNIQUE NOT NULL,
+ supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+ warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+ actor INTEGER NOT NULL REFERENCES users(id), created TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('open','received','cancelled')),
+ closed TEXT, closed_by INTEGER REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS purchase_lines(
+ purchase_id INTEGER NOT NULL REFERENCES purchases(id),
+ product_id INTEGER NOT NULL REFERENCES products(id),
+ quantity INTEGER NOT NULL CHECK(quantity>0),
+ unit_cost INTEGER NOT NULL CHECK(unit_cost>0),
+ PRIMARY KEY(purchase_id,product_id)
+);
+CREATE TABLE IF NOT EXISTS receipt_costs(
+ movement_id INTEGER PRIMARY KEY REFERENCES movements(id),
+ unit_cost INTEGER NOT NULL CHECK(unit_cost>=0),
+ purchase_id INTEGER REFERENCES purchases(id),
+ actor INTEGER REFERENCES users(id), recorded TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_purchase_wh ON purchases(warehouse_id,id);

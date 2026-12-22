@@ -3,7 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd -m stock && mkdir data && chown stock:stock data
-COPY app.py reports.py accounts.py demo.py schema.sql ./
+COPY app.py procurement.py reports.py accounts.py demo.py schema.sql ./
 COPY static ./static
 USER stock
 EXPOSE 8000

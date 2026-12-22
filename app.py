@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 import accounts
+import procurement
 import reports
 
 ROOT = Path(__file__).resolve().parent
@@ -81,8 +82,9 @@ async def lifespan(_):
     yield
 
 
-app = FastAPI(title="StockFlow", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="StockFlow", version="2.1.0", lifespan=lifespan)
 accounts.install(app, transaction)
+procurement.install(app, transaction, now)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 

@@ -426,3 +426,168 @@ class StockFlowTests(unittest.TestCase):
         self.check_stock(5, 0)
         self.assertEqual(self.client.get("/api/transfers").json(), [])
         self.assertEqual(len(self.overview()["movements"]), 1)
+
+    def purchase_data(self):
+        sid = self.client.post(
+            "/api/suppliers", json={"name": "İpek Mobilya", "contact": "Demo"}
+        ).json()["id"]
+        return {
+            "reference": str(uuid4()),
+            "supplier_id": sid,
+            "warehouse_id": 1,
+            "lines": [{"product_id": self.pid, "quantity": 4, "unit_cost": 1800}],
+        }
+
+    def profit(self, wid=1):
+        return self.client.get(
+            f"/api/profit?warehouse_id={wid}&start=2000-01-01&end=2099-01-01"
+        ).json()["total"]
+
+    def test_purchase_lifecycle_and_retry(self):
+        po = self.purchase_data()
+        second = self.client.post(
+            "/api/products", json=dict(self.item, sku="LAMP-2", stock=0)
+        ).json()["id"]
+        po["lines"].append({"product_id": second, "unit_cost": 2100, "quantity": 3})
+        oid = self.client.post("/api/purchases", json=po).json()["id"]
+        self.assertEqual(self.client.post("/api/purchases", json=po).json()["id"], oid)
+        self.assertEqual(
+            self.client.post(
+                "/api/purchases", json=dict(po, lines=po["lines"][:1])
+            ).status_code,
+            409,
+        )
+        self.check_stock(5, 0)
+        path = f"/api/purchases/{oid}/"
+        for _ in range(2):
+            self.assertEqual(self.client.put(path + "received").status_code, 200)
+        self.assertEqual(self.client.put(path + "cancelled").status_code, 409)
+        self.check_stock(9, 0)
+        self.assertEqual(len(self.overview()["movements"]), 3)
+        self.assertEqual(self.profit()["stock_cost"], 13500)
+        self.assertEqual(self.profit()["unpriced"], 5)
+        self.assertEqual(
+            self.client.get("/api/procurement?warehouse_id=1").json()["orders"][0][
+                "total"
+            ],
+            13500,
+        )
+
+    def test_cancelled_and_invalid_purchases(self):
+        po = self.purchase_data()
+        invalid = po["lines"] + [dict(po["lines"][0], product_id=999)]
+        self.assertEqual(
+            self.client.post(
+                "/api/purchases", json=dict(po, lines=invalid)
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/purchases", json=dict(po, lines=po["lines"] * 2)
+            ).status_code,
+            422,
+        )
+        self.assertFalse(
+            self.client.get("/api/procurement?warehouse_id=1").json()["orders"]
+        )
+        oid = self.client.post("/api/purchases", json=po).json()["id"]
+        path = f"/api/purchases/{oid}/"
+        self.assertEqual(self.client.put(path + "cancelled").status_code, 200)
+        self.assertEqual(self.client.put(path + "received").status_code, 409)
+        self.client.put(
+            "/api/suppliers/1", json={"name": "İpek Mobilya", "active": False}
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/purchases", json=dict(po, reference=str(uuid4()))
+            ).status_code,
+            409,
+        )
+        self.check_stock(5, 0)
+
+    def test_fifo_cross_warehouse_and_missing_cost(self):
+        po = self.purchase_data()
+        oid = self.client.post("/api/purchases", json=po).json()["id"]
+        self.client.put(f"/api/purchases/{oid}/received")
+        transfer = dict(self.transfer_data(), quantity=8)
+        self.assertEqual(
+            self.client.post("/api/transfers", json=transfer).status_code, 200
+        )
+        order = {
+            "reference": str(uuid4()),
+            "customer": "A",
+            "warehouse_id": 2,
+            "lines": [{"product_id": self.pid, "quantity": 6}],
+        }
+        sale = self.client.post("/api/orders", json=order).json()["id"]
+        self.assertEqual(self.profit(2)["revenue"], 0)
+        self.client.put(f"/api/orders/{sale}/shipped")
+        self.assertIsNone(self.profit(2)["profit"])
+        self.assertEqual(self.profit(2)["missing"], 5)
+        self.assertEqual(
+            self.client.put(
+                "/api/receipt-costs/1", json={"unit_cost": 1000}
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.put(
+                "/api/receipt-costs/1", json={"unit_cost": 900}
+            ).status_code,
+            409,
+        )
+        t = self.profit(2)
+        self.assertEqual(
+            (t["revenue"], t["known_cost"], t["profit"], t["stock_cost"]),
+            (15594, 6800, 8794, 3600),
+        )
+        self.assertEqual(self.profit()["stock_cost"], 1800)
+        self.assertEqual(self.profit()["revenue"], 0)
+
+    def test_profit_shipment_period_and_loss(self):
+        self.client.put("/api/receipt-costs/1", json={"unit_cost": 3000})
+        oid = self.order(2).json()["id"]
+        self.client.put(f"/api/orders/{oid}/shipped")
+        with app.transaction(True) as db:
+            db.execute("UPDATE orders SET created='2026-01-01T12:00:00+03:00'")
+            db.execute(
+                "UPDATE movements SET created='2026-02-01T00:00:00+03:00' WHERE order_id IS NOT NULL"
+            )
+            db.execute("UPDATE products SET price=4000")
+        api = "/api/profit?warehouse_id=1&start="
+        self.assertEqual(
+            self.client.get(api + "2026-01-01&end=2026-01-31").json()["total"]["sold"],
+            0,
+        )
+        t = self.client.get(api + "2026-02-01&end=2026-02-01").json()["total"]
+        self.assertEqual(t["profit"], -802)
+        self.assertLess(t["margin"], 0)
+
+    def test_procurement_permissions(self):
+        po = self.purchase_data()
+        for role in ("viewer", "sales", "warehouse"):
+            c, _, _ = self.add_role(role)
+            for response in (
+                c.post("/api/purchases", json=po),
+                c.put("/api/purchases/1/received"),
+                c.get("/api/procurement?warehouse_id=1"),
+                c.get("/api/profit?warehouse_id=1&start=2026-01-01&end=2026-01-31"),
+                c.put("/api/receipt-costs/1", json={"unit_cost": 1}),
+                c.post("/api/suppliers", json={"name": "Firma"}),
+            ):
+                self.assertEqual(response.status_code, 403)
+
+    def test_concurrent_purchase_receipt(self):
+        po = self.purchase_data()
+        oid = self.client.post("/api/purchases", json=po).json()["id"]
+        start = Barrier(4)
+
+        def receive(_):
+            start.wait(timeout=10)
+            return self.client.put(f"/api/purchases/{oid}/received").status_code
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(list(pool.map(receive, range(4))), [200] * 4)
+        self.check_stock(9, 0)
+        self.assertEqual(len(self.overview()["movements"]), 2)

@@ -32,6 +32,28 @@ Open **Kullanıcılar** as an administrator to add accounts, assign roles, reset
 
 Use **Parolam** to change your own password. Changes to a user's role, status or password revoke that user's sessions. Keep access to an administrator account. The setup command cannot recover a lost password once accounts exist.
 
+## Purchasing and gross profit
+
+**Satın alma** and **Kâr analizi** are administrator-only. Supplier records are shared across locations. Purchase orders, shipments and balances belong to a warehouse.
+
+![Gross profit by product and FIFO inventory costs](profit.png)
+
+1. In **Satın alma**, choose **+ Tedarikçi** to add a supplier. Edit contact details or mark the supplier inactive to prevent new orders while keeping earlier purchases.
+2. Select the destination warehouse. Use **+ Satın alma** to enter products, quantities and unit costs in TL. An open purchase has no stock effect.
+3. Use **İncele → Tümünü teslim al** after the full delivery arrives. Stock entries, unit costs and order closure commit together. Repeated confirmations are safe. Cancellation is available before receipt. Partial deliveries and returns are outside this version.
+4. In **Kâr analizi**, select the shipment period. **Giriş maliyetleri** also lists manual and opening receipts. Use **Maliyet gir** to record an unknown unit cost once. This recalculates affected historical results, including transfers.
+
+![Purchase order and supplier management](purchasing.png)
+
+### How to read the figures
+
+* Gross profit equals the shipped quantity times the original sales line price, less FIFO cost of the units shipped. Gross margin divides profit by shipped sales. Open and cancelled orders, payments, taxes and operating expenses are excluded.
+* FIFO consumes receipt lots in ledger posting order per warehouse and SKU. A transfer carries its costs into the destination queue at arrival. The date range filters shipments only. Stock cost always reflects current physical inventory, including reserved units.
+* A missing cost leaves the affected profit and margin blank. The API exposes partial known amounts alongside missing unit counts. An explicit zero is allowed when recording a free manual receipt.
+* A fresh demo seeds fictional opening costs. Upgrading preserves existing receipts and leaves unknown costs unset. The local demo replays the full ledger for each analysis.
+
+For example, receive five units at 10 TL and four at 18 TL. Transfer eight to a branch and ship six there at 25.99 TL each. The branch records 155.94 TL of sales, 68 TL of cost and 87.94 TL of gross profit. Two units worth 36 TL remain there and one worth 18 TL remains at the source.
+
 ## Warehouses and transfers
 
 Use **Aktif depo** to switch the dashboard, stock, orders, movement history and reports to one location. The catalog, prices and reorder thresholds are shared. A new warehouse starts with zero units of every product. Each order reserves stock at one location and ships from that same location.
@@ -73,7 +95,7 @@ Excel has four filterable worksheets with numeric TL amounts and date cells. The
 | Shipped | 7 | 0 | 7 |
 | Cancelled instead | 10 | 0 | 10 |
 
-The chart counts orders by creation date, including later cancellations. Inventory value uses physical quantity times selling price. It estimates retail value. Profit and acquisition costs are outside the dashboard.
+The chart counts orders by creation date, including later cancellations. Inventory value uses physical quantity times selling price. It estimates retail value. See **Kâr analizi** for acquisition costs and gross profit.
 
 ## Local Python setup
 
@@ -120,6 +142,12 @@ Passwords use Argon2id. The server stores session token digests and issues an ei
 | PUT | /api/warehouses/{wid} | Rename a warehouse |
 | GET | /api/transfers | List transfers, optionally filtered by warehouse_id |
 | POST | /api/transfers | Transfer stock using reference (UUID), source and destination IDs, product_id, quantity and optional note |
+| GET | /api/procurement?warehouse_id=1 | Suppliers and warehouse purchase orders |
+| POST, PUT | /api/suppliers and /api/suppliers/{sid} | Create or update a supplier |
+| POST | /api/purchases | Send a UUID reference, supplier_id, warehouse_id and lines with product_id, quantity and unit_cost in kuruş |
+| PUT | /api/purchases/{oid}/received or /cancelled | Receive all lines or cancel |
+| PUT | /api/receipt-costs/{mid} | Assign unit_cost in kuruş to an unpriced direct stock receipt |
+| GET | /api/profit?warehouse_id=1&start=2026-01-01&end=2026-01-31 | Product and warehouse totals in kuruş, margin in percent |
 | GET | /api/overview | Read inventory, orders, lines and movements in one consistent snapshot |
 | POST | /api/products | Add a product and optional opening quantity (use zero for none) |
 | POST | /api/products/{id}/receipts | Record a delivery with a note |
@@ -129,6 +157,6 @@ Passwords use Argon2id. The server stores session token digests and issues an ei
 
 ## Verification and scope
 
-Run `python -m unittest -v` for isolated API tests covering date boundaries, export permissions, workbook contents, session lifecycle and inventory rules. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through setup, administrator and viewer access, both file downloads, product creation, receipt, shipment, cancellation, warehouse creation and transfer history at mobile width.
+Run `python -m unittest -v` for isolated API tests covering concurrent goods receipt, FIFO transfer costs, missing costs, losses, date boundaries, export permissions, workbook contents, session lifecycle and inventory rules. The concurrency test sends eight competing requests for the final five units and checks for exactly one success. [GitHub Actions](.github/workflows/ci.yml) also starts a fresh Docker demo and runs [Playwright](check_ui.py) through setup, administrator and viewer access, both file downloads, product creation, receipt, shipment, cancellation, warehouse creation and transfer history at mobile width.
 
 StockFlow is a multi-warehouse local demo. Keep it on loopback and use fictional data. A shared deployment would need HTTPS, a recovery process, backups and paginated queries for the growing order and movement history.

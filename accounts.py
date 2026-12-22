@@ -27,6 +27,7 @@ PERMISSIONS = {
         "export",
         "transfer",
         "manage_sites",
+        "finance",
     ],
     "warehouse": ["product", "receive", "shipped", "transfer"],
     "sales": ["order", "cancelled"],

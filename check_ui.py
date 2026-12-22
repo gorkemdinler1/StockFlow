@@ -82,6 +82,7 @@ with sync_playwright() as pl:
     assert not page.locator("#submit").is_visible()
     assert page.locator('[data-act="cancel"]').count() == 0
     click("close")
+    assert page.locator('[data-act="profit"],[data-act="procurement"]').count() == 0
     click("reports")
     page.wait_for_selector("#reportBody")
     assert page.locator("#actions button").count() == 0
@@ -160,5 +161,35 @@ with sync_playwright() as pl:
     print(
         "PASS warehouse creation, transfer, history filters and destination inventory"
     )
+    click("procurement")
+    page.click('[data-buy="supplier"]')
+    fill("name", "Anadolu Ofis")
+    fill("contact", "satinalma@example.com")
+    submit()
+    page.get_by_text("Anadolu Ofis", exact=True).wait_for()
+    page.click('[data-buy="new"]')
+    page.fill(".qty", "4")
+    page.fill(".cost", "750.25")
+    page.click("#addPoLine")
+    page.locator(".cost").last.fill("2400")
+    submit()
+    page.click('[data-buy="view"]')
+    submit()
+    page.locator("#poList").get_by_text("Teslim alındı").wait_for()
+    assert page.evaluate("document.body.scrollWidth") == 390
+    click("profit")
+    page.wait_for_selector("#profitBody table")
+    assert "Brüt kâr" in page.inner_text("#profitBody")
+    assert "SA-0001" in page.inner_text("#profitBody")
+    assert page.evaluate("document.body.scrollWidth") == 390
+    print("PASS supplier, two-line purchase, receipt costs and profit dashboard")
+    page.select_option("#site", value="1")
+    page.wait_for_selector("#costHistory [data-buy=cost]")
+    page.locator("[data-buy=cost]").first.click()
+    fill("unit_cost", "12.50")
+    submit()
+    page.wait_for_selector("#costHistory")
+    assert page.locator("[data-buy=cost]").count() == 1
+    print("PASS manual receipt cost entry")
     assert not errors, errors
     browser.close()

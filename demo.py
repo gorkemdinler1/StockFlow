@@ -83,6 +83,12 @@ def seed():
                     db, item, (today - timedelta(days=9)).isoformat(timespec="seconds")
                 )
             )
+            # Fictional opening costs only for newly seeded demonstration stock.
+            db.execute(
+                """INSERT INTO receipt_costs(movement_id,unit_cost,recorded)
+                SELECT id,?,created FROM movements WHERE product_id=? AND delta>0""",
+                (price * (55 + (i % 5) * 6), ids[-1]),
+            )
         for n, (date, target, index, quantity) in enumerate(plan):
             order = app.Order(
                 reference=uuid4(),
