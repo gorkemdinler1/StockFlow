@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const paths = {
+  scanner: "M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5M7 8v8m3-8v8m4-8v8m3-8v8",
   procurement:
     "M3 4h3l3 12h10l3-9H7M11 20a1 1 0 11-2 0 1 1 0 012 0m9 0a1 1 0 11-2 0 1 1 0 012 0",
   profit: "M3 18l7-7 4 4 7-9M14 6h7v7",
@@ -50,6 +51,7 @@ const pages = {
   home: "Genel bakış",
   users: "Kullanıcılar",
   stock: "Ürünler",
+  scanner: "Kod okut",
   orders: "Siparişler",
   moves: "Hareketler",
   sites: "Depolar",
@@ -101,6 +103,7 @@ const rights = {
   transfer: "transfer",
 };
 function lock(setup = false, message = "") {
+  disposeScan();
   version++;
   clearTimeout(expireTimer);
   clearTimeout(toastTimer);
@@ -456,6 +459,7 @@ function go(next, f = "") {
   window.scrollTo(0, 0);
 }
 function render() {
+  disposeScan();
   $("actions").onclick = null;
   $("nav").innerHTML = Object.entries(pages)
     .map(([k, v]) => btn(k, icon(k) + v, k === page ? "active" : ""))
@@ -463,6 +467,7 @@ function render() {
   $("title").textContent = pages[page];
   if (page === "procurement" && can("finance")) return buyingPage();
   if (page === "profit" && can("finance")) return profitPage();
+  if (page === "scanner") return scanPage();
   if (page === "sites") return sitesPage();
   if (page === "reports") return reportsPage();
   if (page === "users" && can("users")) {
@@ -547,7 +552,9 @@ function list() {
   } else if (page === "stock") {
     rows = data.products.filter(
       (p) =>
-        matches(p.name + " " + p.sku + " " + p.category) &&
+        matches(
+          p.name + " " + p.sku + " " + p.category + " " + (p.barcode || ""),
+        ) &&
         (!filter ||
           (filter === "alert" ? status(p) !== "ok" : filter === status(p))),
     );
@@ -564,7 +571,7 @@ function list() {
         "İşlem",
       ],
       rows.map((p) => [
-        sku(p),
+        sku(p) + btn("label", "Etiket", "link", p.id),
         esc(p.category),
         money(p.price),
         p.stock,
@@ -815,6 +822,7 @@ function product() {
     "Yeni ürün · " + currentSite().name,
     field("Ürün adı", "name") +
       `<div class="row"><label>Ürün kodu<input required name="sku" pattern="[a-zA-Z0-9_\\-]{2,24}" maxlength="24" placeholder="AKS-101"></label>${field("Kategori", "category")}</div>` +
+      '<label>Ambalaj barkodu (isteğe bağlı)<input name="barcode" maxlength="48" placeholder="Örn. 8691234567890"></label>' +
       field(
         "Birim satış fiyatı (₺)",
         "price",
@@ -967,6 +975,11 @@ document.addEventListener("click", (e) => {
   if (!user || (rights[act] && !can(rights[act]))) return;
   if (Object.hasOwn(pages, act)) return go(act);
   switch (act) {
+    case "label": {
+      const product = data.products.find((p) => p.id === Number(id));
+      go("scanner", product.sku);
+      return;
+    }
     case "chooseSite":
       return switchSite(Number(id));
     case "newSite":
@@ -1029,7 +1042,7 @@ $("form").onsubmit = async (e) => {
     $("toast").textContent = message;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => ($("toast").textContent = ""), 3000);
-    filter = "";
+    if (page !== "scanner") filter = "";
     query = "";
     await refresh();
   } catch (err) {
@@ -1039,7 +1052,8 @@ $("form").onsubmit = async (e) => {
   }
 };
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && !$("modal").open && user) session();
+  if (document.hidden) pauseCamera();
+  else if (!$("modal").open && user && page !== "scanner") session();
 });
 $("modal").addEventListener("close", () => {
   $("fields").replaceChildren();

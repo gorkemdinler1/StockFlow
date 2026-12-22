@@ -899,3 +899,117 @@ label select {
   display: inline-block;
   margin-left: 8px;
 }
+#scanGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.24fr);
+  gap: 18px;
+  align-items: start;
+}
+.viewfinder {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16/9;
+  border-radius: 12px;
+  margin: 18px 0;
+  background: radial-gradient(ellipse at top, #214858, #112636);
+  overflow: hidden;
+}
+.viewfinder video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  position: absolute;
+}
+#lensHint,
+.scanBlank {
+  color: #c6e7e6;
+  text-align: center;
+  font-size: 13px;
+}
+#lensHint svg,
+.scanBlank svg {
+  display: block;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 12px;
+  color: #67e7cb;
+}
+.scanButtons,
+.downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.scanButtons button,
+#scanCode {
+  flex: 1;
+}
+#scanStatus,
+.scanBlank p {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+  margin-top: 12px;
+}
+.scanBlank {
+  color: var(--ink);
+  padding: 86px 12%;
+  margin: auto;
+}
+.scanBlank svg {
+  color: var(--teal);
+}
+.labelPreview {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px dashed #a2c4bd;
+  text-align: center;
+}
+.labelPreview img {
+  width: 100%;
+  max-height: 144px;
+  object-fit: contain;
+}
+.labelPreview strong {
+  grid-column: 1/-1;
+  letter-spacing: 1px;
+  overflow-wrap: anywhere;
+  font-family: monospace;
+}
+.downloads {
+  margin-top: 16px;
+  justify-content: center;
+  gap: 16px;
+}
+.downloads a {
+  font-size: 13px;
+  font-weight: 600;
+  color: #006956;
+}
+.packaging {
+  margin: 18px 0;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  overflow-wrap: anywhere;
+}
+#scanResult h2 {
+  overflow-wrap: anywhere;
+}
+#scanResult > .primary {
+  width: 100%;
+}
+@media (max-width: 800px) {
+  #scanGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scanBlank {
+    padding: 24px 8px;
+  }
+  .downloads {
+    gap: 12px;
+  }
+}
