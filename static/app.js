@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const paths = {
+  reports: "M3 3v18h18M8 17v-5m5 5V5m5 12V9",
   users:
     "M16 20v-2a4 4 0 00-4-4H7a4 4 0 00-4 4v2M13 7a4 4 0 11-8 0 4 4 0 018 0M17 6h6m-3-3v6",
   home: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -47,6 +48,7 @@ const pages = {
   stock: "Ürünler",
   orders: "Siparişler",
   moves: "Hareketler",
+  reports: "Raporlar",
 };
 const status = (p) =>
   p.available === 0 ? "empty" : p.available <= p.minimum ? "low" : "ok";
@@ -297,6 +299,7 @@ function render() {
     .map(([k, v]) => btn(k, icon(k) + v, k === page ? "active" : ""))
     .join("");
   $("title").textContent = pages[page];
+  if (page === "reports") return reportsPage();
   if (page === "users" && can("users")) {
     $("subtitle").textContent = "Hesapları, rolleri ve erişimi yönetin.";
     $("actions").innerHTML = btn(
@@ -431,6 +434,130 @@ function list() {
   $("count").textContent = rows.length + " kayıt";
   $("list").innerHTML = html;
 }
+function reportsPage() {
+  $("subtitle").textContent = "Siparişler, stok hareketleri ve güncel envanter";
+  $("actions").innerHTML = "";
+  const first = new Date(data.today + "T12:00Z");
+  first.setUTCDate(first.getUTCDate() - 29);
+  $("content").innerHTML = `<form class="card reportRange" id="range">
+  <label>Başlangıç<input type="date" name="start" required value="${first.toISOString().slice(0, 10)}"></label>
+  <label>Bitiş<input type="date" name="end" required value="${data.today}"></label>
+  <button class="primary">Raporu getir</button></form>
+  <div id="preview" aria-live="polite"></div>`;
+  const form = $("range"),
+    preview = $("preview"),
+    actions = $("actions");
+  let attempt = 0;
+  form.oninput = () => {
+    attempt++;
+    actions.replaceChildren();
+    preview.textContent =
+      "Yeni tarih aralığı için raporu getir düğmesine basın.";
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const ticket = ++attempt;
+    const active = () => ticket === attempt && form.isConnected;
+    const query = new URLSearchParams(new FormData(form));
+    actions.replaceChildren();
+    preview.textContent = "Rapor hazırlanıyor…";
+    try {
+      const result = await api("reports?" + query);
+      if (!active()) return;
+      const [summary, ...groups] = result.groups;
+      const cards = summary.rows.map(([state, n, value]) => [
+        state,
+        n + " sipariş",
+        money(value),
+      ]);
+      const low = groups[2].rows.filter((r) => r[4] <= r[5]).length;
+      cards.push([
+        "Güncel kritik stok",
+        low + " ürün",
+        "Tarih filtresinden bağımsız",
+      ]);
+      preview.innerHTML = `<div class="grid">${cards.map(([title, value, info]) => `<section class="card metric"><span class="label">${title}</span><strong>${value}</strong><small>${info}</small></section>`).join("")}</div><section class="card"><div class="reportTabs"></div><div id="reportBody"></div></section>`;
+      const tabs = preview.querySelector(".reportTabs");
+      groups.forEach((group, i) => {
+        const button = document.createElement("button");
+        button.textContent = group.name + " (" + group.rows.length + ")";
+        button.onclick = () => {
+          for (const item of tabs.children)
+            item.setAttribute("aria-pressed", String(item === button));
+          const note = [
+            result.period +
+              " · Oluşturma tarihine göre, güncel sipariş durumları",
+            result.period +
+              " · İşlem tarihine göre, girişler pozitif ve çıkışlar negatif",
+            "Mevcut bakiyeler · Seçilen tarihlerden bağımsız",
+          ][i];
+          $("reportBody").innerHTML =
+            `<p>${note}</p>` +
+            table(
+              group.heads,
+              group.rows.map((row) =>
+                row.map((v, k) =>
+                  group.heads[k] === "Tutar (TL)" ? money(v) : esc(v),
+                ),
+              ),
+            );
+        };
+        tabs.append(button);
+      });
+      tabs.firstChild.click();
+      if (!can("export")) return;
+      for (const format of ["xlsx", "pdf"]) {
+        const b = document.createElement("button");
+        b.textContent = format === "xlsx" ? "Excel indir" : "PDF indir";
+        if (format === "xlsx") b.className = "primary";
+        b.onclick = async () => {
+          b.disabled = true;
+          $("error").textContent = "";
+          try {
+            const r = await fetch(
+              "/api/reports?" +
+                query +
+                "&format=" +
+                format +
+                "&revision=" +
+                result.revision,
+            );
+            if (!active()) return;
+            if (r.status === 401) return lock(false, "Oturumunuz sonlandı.");
+            if (!r.ok)
+              throw Error(
+                r.status === 409
+                  ? "Veriler değişti. Raporu yeniden getirin."
+                  : "Dosya indirilemedi.",
+              );
+            const blob = await r.blob();
+            if (!active()) return;
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download =
+              "StockFlow_" +
+              query.get("start") +
+              "_" +
+              query.get("end") +
+              "." +
+              format;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+          } catch (err) {
+            if (active()) $("error").textContent = err.message;
+          } finally {
+            b.disabled = false;
+          }
+        };
+        actions.append(b);
+      }
+    } catch (err) {
+      if (active()) preview.textContent = err.message;
+    }
+  };
+  form.requestSubmit();
+}
+
 function dashboard() {
   const p = data.products,
     orders = data.orders;
