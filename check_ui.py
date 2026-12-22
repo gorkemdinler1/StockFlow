@@ -24,13 +24,50 @@ with sync_playwright() as pl:
     page.fill("#loginName", "manager")
     page.fill("#loginPass", owner_password)
     page.click("#loginButton")
-    page.wait_for_selector(".bar")
-    assert page.locator(".bar").count() == 7
+    page.wait_for_selector(".dayPoint")
+    assert page.locator(".dayPoint").count() == 7
+    page.locator(".dayPoint").first.focus()
+    assert page.is_visible("#chartTip")
+    page.select_option("#period", "14")
+    assert page.locator(".dayPoint").count() == 14
+    assert "159.330" in page.inner_text("#plotTotal")
+    page.click('[data-unit="count"]')
+    assert page.inner_text("#plotTotal") == "34 sipariş"
+    page.select_option("#period", "30")
+    assert page.locator(".dayPoint").count() == 30
+    for width in (1024, 820, 390, 360, 320):
+        page.set_viewport_size({"width": width, "height": 844})
+        assert page.evaluate("document.body.scrollWidth") == width, width
+    page.set_viewport_size({"width": 1440, "height": 1090})
+    page.select_option("#period", "7")
+    page.click('[data-unit="value"]')
+    for key, count in (("ok", 8), ("low", 3), ("empty", 1)):
+        page.click(f'button[data-stock="{key}"]')
+        assert page.input_value("#filter") == key
+        assert page.locator("#list tbody tr").count() == count
+        page.click('#nav [data-act="home"]')
+    page.keyboard.press("Control+k")
+    page.fill("#lookup", "MOB-208")
+    page.press("#lookup", "Enter")
+    assert page.locator("#list tbody tr").count() == 1
+    assert "Vera" in page.inner_text("#list")
+    page.click('#nav [data-act="home"]')
+    print(
+        "PASS sales periods, shipping totals, mobile widths, stock filters and search"
+    )
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.body.scrollWidth") == 390
 
     def click(action):
-        page.locator('[data-act="' + action + '"]').first.click()
+        button = page.locator('[data-act="' + action + '"]').first
+        if action == "logout":
+            page.click("#profile summary")
+        elif (
+            not button.is_visible()
+            and page.locator('#nav [data-act="' + action + '"]').count()
+        ):
+            page.click("#menu")
+        button.click()
 
     def fill(key, value):
         page.locator('[name="' + key + '"]').fill(value)
@@ -138,7 +175,7 @@ with sync_playwright() as pl:
     page.fill("#loginName", "reader")
     page.fill("#loginPass", viewer_password)
     page.click("#loginButton")
-    page.wait_for_selector(".bar")
+    page.wait_for_selector(".dayPoint")
     assert (
         page.locator(
             '[data-act="customers"],[data-act="users"],[data-act="receive"],[data-act="order"]'
@@ -159,7 +196,7 @@ with sync_playwright() as pl:
     page.fill("#loginName", "manager")
     page.fill("#loginPass", owner_password)
     page.click("#loginButton")
-    page.wait_for_selector(".bar")
+    page.wait_for_selector(".dayPoint")
     print(
         "PASS initial setup, admin creation of a viewer, logout and read-only controls"
     )
@@ -258,6 +295,8 @@ with sync_playwright() as pl:
     print(
         "PASS warehouse creation, transfer, history filters and destination inventory"
     )
+    click("home")
+    assert page.inner_text("#plotTotal") == "₺0"
     click("procurement")
     page.click('[data-buy="supplier"]')
     fill("name", "Anadolu Ofis")

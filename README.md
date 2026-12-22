@@ -6,6 +6,17 @@ Built with **Python, FastAPI, SQLite and vanilla JavaScript**. The interface is 
 
 ![StockFlow overview with inventory value, open orders, seven days of demand and low-stock warnings](dashboard.png)
 
+## Operations dashboard
+
+[View the mobile layout](dashboard-mobile.png)
+
+- Select a warehouse and open a KPI card to inspect inventory, outstanding orders or replenishment needs. The stock ring filters the catalog by available units after reservations.
+- Compare orders placed with orders shipped over **7, 14 or 30 days**. Toggle between TRY and order count. Hover, tap or focus a day for exact values.
+- Review the five products with the most shipped revenue in the chosen period. Category bars show the current retail value of physical inventory. Recent orders and low-stock alerts stay visible across date ranges.
+- Press **Ctrl+K** or **⌘K** to find a page, product or order. Navigation and quick actions reflect the signed-in user’s permissions.
+
+The charts use inline SVG and CSS. The UI serves Inter locally ([SIL Open Font License](static/inter-LICENSE.txt)) and makes no external font or chart requests.
+
 ## Start the demo
 
 From the repository root, with Docker Compose v2 running, start the service and generate a first-run code.
@@ -90,7 +101,7 @@ For example, receive five units at 10 TL and four at 18 TL. Transfer eight to a 
 
 ## Warehouses and transfers
 
-Use **Aktif depo** to switch the dashboard, stock, orders, movement history and reports to one location. The catalog, prices and reorder thresholds are shared. A new warehouse starts with zero units of every product. Each order reserves stock at one location and ships from that same location.
+Use the warehouse selector in the top bar to switch the dashboard, stock, orders, movement history and reports to one location. The catalog, prices and reorder thresholds are shared. A new warehouse starts with zero units of every product. Each order reserves stock at one location and ships from that same location.
 
 ![Warehouse balances and searchable transfer history](warehouses.png)
 
@@ -129,7 +140,7 @@ Excel has four filterable worksheets with numeric TL amounts and date cells. The
 | Shipped | 7 | 0 | 7 |
 | Cancelled instead | 10 | 0 | 10 |
 
-The chart counts orders by creation date, including later cancellations. Inventory value uses physical quantity times selling price. It estimates retail value. See **Kâr analizi** for acquisition costs and gross profit.
+Bars group all orders by creation date, including later cancellations. The line groups shipped orders by stock movement date, counting each order once even when it contains multiple items. Both series use the prices saved on the order. Inventory value uses physical quantity times selling price. It estimates retail value. See **Kâr analizi** for acquisition costs and gross profit.
 
 ## Local Python setup
 
